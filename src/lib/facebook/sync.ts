@@ -5,7 +5,7 @@ import {
 } from "@/lib/facebook/graph";
 import {
   upsertPages,
-  upsertSyncedConversation,
+  upsertSyncedConversationsBatch,
 } from "@/lib/store";
 import type { Conversation, InboxMessage, StoredPage } from "@/types/facebook";
 
@@ -52,8 +52,9 @@ export async function syncUserPagesAndConversations(
 
   await upsertPages(storedPages);
 
-  // Best-effort sync of recent conversations for each page
+  // Sync all historical conversations for each page in parallel-safe batches
   let conversationsSynced = 0;
+  const allNormalized: Conversation[] = [];
   for (const page of storedPages) {
     try {
       const convs = await fetchPageConversations(page.id, page.accessToken);
@@ -97,7 +98,7 @@ export async function syncUserPagesAndConversations(
           messages,
         };
 
-        await upsertSyncedConversation(normalized);
+        allNormalized.push(normalized);
         conversationsSynced += 1;
       }
     } catch (err) {
@@ -110,6 +111,8 @@ export async function syncUserPagesAndConversations(
       });
     }
   }
+
+  await upsertSyncedConversationsBatch(allNormalized);
 
   return {
     pagesSynced: storedPages.length,

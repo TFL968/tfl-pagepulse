@@ -235,18 +235,31 @@ export async function fetchPageConversations(
   pageId: string,
   pageAccessToken: string
 ): Promise<GraphConversation[]> {
+  const conversations: GraphConversation[] = [];
   const params = new URLSearchParams({
     fields:
-      "id,updated_time,unread_count,participants,messages.limit(15){id,message,from,created_time}",
-    limit: "25",
+      "id,updated_time,unread_count,participants,messages.limit(10){id,message,from,created_time}",
+    limit: "50",
     access_token: pageAccessToken,
   });
 
-  const data = await graphFetch<{ data?: GraphConversation[] }>(
-    `${GRAPH_BASE}/${encodeURIComponent(pageId)}/conversations?${params.toString()}`
-  );
+  let nextUrl: string | undefined =
+    `${GRAPH_BASE}/${encodeURIComponent(pageId)}/conversations?${params.toString()}`;
 
-  return data.data ?? [];
+  // Paginate through all historical conversations since page creation
+  while (nextUrl) {
+    const res: {
+      data?: GraphConversation[];
+      paging?: { next?: string };
+    } = await graphFetch(nextUrl);
+
+    if (res.data?.length) {
+      conversations.push(...res.data);
+    }
+    nextUrl = res.paging?.next;
+  }
+
+  return conversations;
 }
 
 export async function fetchUserProfile(

@@ -280,6 +280,9 @@ export function Sidebar({
 
         {pages.length > 0 && (
           <div className="pt-2 space-y-1">
+            <p className="px-2 pb-1 text-[10px] font-semibold uppercase tracking-wider text-slate-400">
+              Pages ({pages.length})
+            </p>
             {pages.map((page) => (
               <button
                 key={page.id}

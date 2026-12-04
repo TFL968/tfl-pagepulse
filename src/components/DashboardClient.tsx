@@ -158,13 +158,14 @@ export function DashboardClient({
         error?: string;
         pagesSynced?: number;
         webhooksSubscribed?: number;
+        conversationsSynced?: number;
       };
       if (!res.ok) {
         throw new Error(data.error || "Sync failed");
       }
       setBanner({
         type: "success",
-        message: `Synced ${data.pagesSynced ?? 0} pages.`,
+        message: `Synced ${data.pagesSynced ?? 0} pages · ${data.conversationsSynced ?? 0} conversations.`,
       });
       await refreshData(selectedPageId);
     } catch (err) {

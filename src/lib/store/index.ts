@@ -277,40 +277,49 @@ export async function recordMessage(params: {
   });
 }
 
+export async function upsertSyncedConversationsBatch(
+  conversations: Conversation[]
+): Promise<void> {
+  if (conversations.length === 0) return;
+  await updateStore((store) => {
+    for (const conversation of conversations) {
+      const existing = store.conversations[conversation.id];
+      if (!existing) {
+        store.conversations[conversation.id] = conversation;
+        continue;
+      }
+
+      const mergedMap = new Map<string, InboxMessage>();
+      for (const m of existing.messages) mergedMap.set(m.id, m);
+      for (const m of conversation.messages) {
+        if (!mergedMap.has(m.id)) mergedMap.set(m.id, m);
+      }
+      const mergedMessages = Array.from(mergedMap.values()).sort(
+        (a, b) =>
+          new Date(a.timestamp).getTime() - new Date(b.timestamp).getTime()
+      );
+      const latest = mergedMessages[mergedMessages.length - 1];
+
+      store.conversations[conversation.id] = {
+        ...existing,
+        participantName:
+          conversation.participantName || existing.participantName,
+        participantAvatar:
+          conversation.participantAvatar || existing.participantAvatar,
+        unreadCount: Math.max(existing.unreadCount, conversation.unreadCount),
+        messages: mergedMessages,
+        lastMessage: latest ? latest.text : existing.lastMessage,
+        lastMessageAt: latest ? latest.timestamp : existing.lastMessageAt,
+        lastDirection: latest ? latest.direction : existing.lastDirection,
+      };
+    }
+  });
+}
+
 export async function upsertSyncedConversation(
   conversation: Conversation
 ): Promise<void> {
-  await updateStore((store) => {
-    const existing = store.conversations[conversation.id];
-    if (!existing) {
-      store.conversations[conversation.id] = conversation;
-      return;
-    }
-
-    const mergedMap = new Map<string, InboxMessage>();
-    for (const m of existing.messages) mergedMap.set(m.id, m);
-    for (const m of conversation.messages) {
-      if (!mergedMap.has(m.id)) mergedMap.set(m.id, m);
-    }
-    const mergedMessages = Array.from(mergedMap.values()).sort(
-      (a, b) =>
-        new Date(a.timestamp).getTime() - new Date(b.timestamp).getTime()
-    );
-    const latest = mergedMessages[mergedMessages.length - 1];
-
-    store.conversations[conversation.id] = {
-      ...existing,
-      participantName:
-        conversation.participantName || existing.participantName,
-      participantAvatar:
-        conversation.participantAvatar || existing.participantAvatar,
-      unreadCount: Math.max(existing.unreadCount, conversation.unreadCount),
-      messages: mergedMessages,
-      lastMessage: latest ? latest.text : existing.lastMessage,
-      lastMessageAt: latest ? latest.timestamp : existing.lastMessageAt,
-      lastDirection: latest ? latest.direction : existing.lastDirection,
-    };
-  });
+  await upsertSyncedConversationsBatch([conversation]);
 }
 
 export async function markConversationRead(
