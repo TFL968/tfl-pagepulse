@@ -1,0 +1,268 @@
+"use client";
+
+import { useCallback, useEffect, useState } from "react";
+import { AlertTriangle, X } from "lucide-react";
+import { CampaignView } from "@/components/CampaignView";
+import { InboxView } from "@/components/InboxView";
+import {
+  Sidebar,
+  type SessionInfo,
+  type SocialLinks,
+} from "@/components/Sidebar";
+import { WebhookModal } from "@/components/WebhookModal";
+import type { CampaignRun, Conversation, PublicPage } from "@/types/facebook";
+
+interface DashboardClientProps {
+  initialError?: string | null;
+  initialConnected?: boolean;
+}
+
+const FIXED_SOCIAL_LINKS: SocialLinks = {
+  facebook: "https://www.facebook.com/tflautomotion",
+  whatsapp: "https://wa.me/8801339704076",
+  telegram: "https://t.me/terrafusionlabs",
+  support: "https://t.me/TFL_admin",
+};
+
+export function DashboardClient({
+  initialError,
+  initialConnected,
+}: DashboardClientProps) {
+  const [session, setSession] = useState<SessionInfo | null>(null);
+  const [pages, setPages] = useState<PublicPage[]>([]);
+  const [totalUnread, setTotalUnread] = useState(0);
+  const [conversations, setConversations] = useState<Conversation[]>([]);
+  const [allConversations, setAllConversations] = useState<Conversation[]>([]);
+  const [campaigns, setCampaigns] = useState<CampaignRun[]>([]);
+
+  const [selectedPageId, setSelectedPageId] = useState<string>("all");
+  const [selectedConversationId, setSelectedConversationId] = useState<
+    string | null
+  >(null);
+  const [activeTab, setActiveTab] = useState<"inbox" | "campaigns">("inbox");
+
+  const [syncing, setSyncing] = useState(false);
+  const [loadingDemo, setLoadingDemo] = useState(false);
+  const [webhookModalOpen, setWebhookModalOpen] = useState(false);
+
+  const [banner, setBanner] = useState<{
+    type: "error" | "success";
+    message: string;
+  } | null>(
+    initialError
+      ? { type: "error", message: initialError }
+      : initialConnected
+        ? {
+            type: "success",
+            message:
+              "Facebook connected! Pages synced and subscribed to webhooks.",
+          }
+        : null
+  );
+
+  const refreshData = useCallback(async (pageFilter: string) => {
+    const [sessionRes, allInboxRes, campaignsRes] = await Promise.all([
+      fetch("/api/auth/session", { cache: "no-store" }),
+      fetch("/api/inbox?pageId=all", { cache: "no-store" }),
+      fetch("/api/campaigns", { cache: "no-store" }),
+    ]);
+
+    if (sessionRes.ok) {
+      setSession((await sessionRes.json()) as SessionInfo);
+    }
+    if (allInboxRes.ok) {
+      const data = (await allInboxRes.json()) as {
+        conversations: Conversation[];
+        pages: PublicPage[];
+        totalUnread: number;
+      };
+      setAllConversations(data.conversations);
+      setConversations(
+        pageFilter === "all"
+          ? data.conversations
+          : data.conversations.filter((c) => c.pageId === pageFilter)
+      );
+      setPages(data.pages);
+      setTotalUnread(data.totalUnread);
+    }
+    if (campaignsRes.ok) {
+      const data = (await campaignsRes.json()) as { campaigns: CampaignRun[] };
+      setCampaigns(data.campaigns);
+    }
+  }, []);
+
+  useEffect(() => {
+    let active = true;
+    const run = async () => {
+      if (!active) return;
+      await refreshData(selectedPageId);
+    };
+    const initialTimer = setTimeout(() => {
+      void run();
+    }, 0);
+    const interval = setInterval(() => {
+      void run();
+    }, 5000);
+    return () => {
+      active = false;
+      clearTimeout(initialTimer);
+      clearInterval(interval);
+    };
+  }, [refreshData, selectedPageId]);
+
+  async function handleSyncPages() {
+    setSyncing(true);
+    setBanner(null);
+    try {
+      const res = await fetch("/api/pages/sync", { method: "POST" });
+      const data = (await res.json()) as {
+        error?: string;
+        pagesSynced?: number;
+        webhooksSubscribed?: number;
+      };
+      if (!res.ok) {
+        throw new Error(data.error || "Sync failed");
+      }
+      setBanner({
+        type: "success",
+        message: `Synced ${data.pagesSynced ?? 0} pages.`,
+      });
+      await refreshData(selectedPageId);
+    } catch (err) {
+      setBanner({
+        type: "error",
+        message: err instanceof Error ? err.message : "Failed to sync pages",
+      });
+    } finally {
+      setSyncing(false);
+    }
+  }
+
+  async function handleDisconnect() {
+    await fetch("/api/auth/session", { method: "DELETE" });
+    await refreshData("all");
+    setSelectedPageId("all");
+    setBanner(null);
+  }
+
+  async function handleLoadDemo() {
+    setLoadingDemo(true);
+    setBanner(null);
+    try {
+      const res = await fetch("/api/demo/seed", { method: "POST" });
+      if (!res.ok) throw new Error("Failed to load demo workspace");
+      await refreshData("all");
+      setSelectedPageId("all");
+    } catch (err) {
+      setBanner({
+        type: "error",
+        message: err instanceof Error ? err.message : "Demo load failed",
+      });
+    } finally {
+      setLoadingDemo(false);
+    }
+  }
+
+  async function handleSelectConversation(conv: Conversation) {
+    setSelectedConversationId(conv.id);
+    if (conv.unreadCount > 0) {
+      await fetch("/api/inbox/read", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ conversationId: conv.id }),
+      });
+      await refreshData(selectedPageId);
+    }
+  }
+
+  async function handleSendReply(
+    pageId: string,
+    recipientId: string,
+    text: string
+  ) {
+    const res = await fetch("/api/inbox/reply", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ pageId, recipientId, text }),
+    });
+    const data = (await res.json()) as { error?: string };
+    if (!res.ok) {
+      throw new Error(data.error || "Reply failed");
+    }
+    await refreshData(selectedPageId);
+  }
+
+  return (
+    <div className="min-h-screen lg:h-screen flex flex-col lg:flex-row bg-slate-50 dark:bg-slate-950 text-slate-900 dark:text-slate-100">
+      <Sidebar
+        session={session}
+        pages={pages}
+        totalUnread={totalUnread}
+        selectedPageId={selectedPageId}
+        activeTab={activeTab}
+        syncing={syncing}
+        loadingDemo={loadingDemo}
+        socialLinks={FIXED_SOCIAL_LINKS}
+        onSelectPage={(id) => {
+          setSelectedPageId(id);
+          setSelectedConversationId(null);
+        }}
+        onSelectTab={setActiveTab}
+        onSyncPages={handleSyncPages}
+        onDisconnect={handleDisconnect}
+        onLoadDemo={handleLoadDemo}
+        onOpenWebhookInfo={() => setWebhookModalOpen(true)}
+      />
+
+      <main className="flex-1 flex flex-col min-h-0">
+        {banner && (
+          <div
+            className={`px-4 py-2.5 text-xs flex items-center justify-between gap-3 border-b ${
+              banner.type === "error"
+                ? "bg-rose-50 dark:bg-rose-950/60 border-rose-200 dark:border-rose-800 text-rose-800 dark:text-rose-200"
+                : "bg-emerald-50 dark:bg-emerald-950/60 border-emerald-200 dark:border-emerald-800 text-emerald-800 dark:text-emerald-200"
+            }`}
+          >
+            <div className="flex items-center gap-2">
+              {banner.type === "error" && (
+                <AlertTriangle className="h-3.5 w-3.5 shrink-0" />
+              )}
+              <span>{banner.message}</span>
+            </div>
+            <button
+              type="button"
+              onClick={() => setBanner(null)}
+              className="p-0.5 rounded hover:bg-black/5"
+            >
+              <X className="h-3.5 w-3.5" />
+            </button>
+          </div>
+        )}
+
+        {activeTab === "inbox" ? (
+          <InboxView
+            pages={pages}
+            conversations={conversations}
+            selectedPageId={selectedPageId}
+            selectedConversationId={selectedConversationId}
+            isDemo={Boolean(session?.user?.isDemo)}
+            onSelectConversation={handleSelectConversation}
+            onSendReply={handleSendReply}
+          />
+        ) : (
+          <CampaignView
+            pages={pages}
+            allConversations={allConversations}
+            history={campaigns}
+            onCampaignComplete={() => refreshData(selectedPageId)}
+          />
+        )}
+      </main>
+
+      <WebhookModal
+        open={webhookModalOpen}
+        onClose={() => setWebhookModalOpen(false)}
+      />
+    </div>
+  );
+}

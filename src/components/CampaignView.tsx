@@ -1,0 +1,508 @@
+"use client";
+
+import { useMemo, useRef, useState } from "react";
+import {
+  AlertCircle,
+  CheckCircle2,
+  Clock,
+  Play,
+  Square,
+  Users,
+} from "lucide-react";
+import type {
+  CampaignLogEntry,
+  CampaignRun,
+  Conversation,
+  PublicPage,
+} from "@/types/facebook";
+
+interface CampaignViewProps {
+  pages: PublicPage[];
+  allConversations: Conversation[];
+  history: CampaignRun[];
+  onCampaignComplete: () => void;
+}
+
+export function CampaignView({
+  pages,
+  allConversations,
+  history,
+  onCampaignComplete,
+}: CampaignViewProps) {
+  const [selectedPageId, setSelectedPageId] = useState<string>("all");
+  const [selectedKeys, setSelectedKeys] = useState<string[]>([]);
+  const [messageTemplate, setMessageTemplate] = useState(
+    "Hi {first_name}, thanks for messaging us! Let us know if you have any questions."
+  );
+  const [delaySeconds, setDelaySeconds] = useState<number>(2);
+
+  const [running, setRunning] = useState(false);
+  const [waitingNote, setWaitingNote] = useState<string | null>(null);
+  const [liveLogs, setLiveLogs] = useState<CampaignLogEntry[]>([]);
+  const [progress, setProgress] = useState({
+    total: 0,
+    sent: 0,
+    failed: 0,
+  });
+  const [error, setError] = useState<string | null>(null);
+
+  const abortRef = useRef<AbortController | null>(null);
+
+  const pageRecipients = useMemo(() => {
+    if (selectedPageId === "all") return allConversations;
+    return allConversations.filter((c) => c.pageId === selectedPageId);
+  }, [allConversations, selectedPageId]);
+
+  function makeKey(conv: Conversation): string {
+    return `${conv.pageId}::${conv.participantId}`;
+  }
+
+  function toggleRecipient(key: string) {
+    setSelectedKeys((prev) =>
+      prev.includes(key) ? prev.filter((k) => k !== key) : [...prev, key]
+    );
+  }
+
+  function selectAllRecipients() {
+    setSelectedKeys(pageRecipients.map(makeKey));
+  }
+
+  function clearRecipients() {
+    setSelectedKeys([]);
+  }
+
+  async function handleStartCampaign(e: React.FormEvent) {
+    e.preventDefault();
+    if (selectedKeys.length === 0 || !messageTemplate.trim()) return;
+
+    const targets = selectedKeys.map((key) => {
+      const [pageId, recipientId] = key.split("::");
+      return { pageId, recipientId };
+    });
+
+    setRunning(true);
+    setError(null);
+    setWaitingNote(null);
+    setLiveLogs([]);
+    setProgress({
+      total: targets.length,
+      sent: 0,
+      failed: 0,
+    });
+
+    const controller = new AbortController();
+    abortRef.current = controller;
+
+    try {
+      const res = await fetch("/api/campaigns/send", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        signal: controller.signal,
+        body: JSON.stringify({
+          pageId: selectedPageId,
+          targets,
+          messageTemplate: messageTemplate.trim(),
+          delaySeconds,
+        }),
+      });
+
+      if (!res.ok || !res.body) {
+        const errPayload = (await res.json().catch(() => ({}))) as {
+          error?: string;
+        };
+        throw new Error(errPayload.error || "Failed to start campaign");
+      }
+
+      const reader = res.body.getReader();
+      const decoder = new TextDecoder();
+      let buffer = "";
+
+      while (true) {
+        const { done, value } = await reader.read();
+        if (done) break;
+        buffer += decoder.decode(value, { stream: true });
+
+        const lines = buffer.split("\n");
+        buffer = lines.pop() ?? "";
+
+        for (const line of lines) {
+          if (!line.trim()) continue;
+          const evt = JSON.parse(line) as {
+            type: string;
+            total?: number;
+            delaySeconds?: number;
+            recipientName?: string;
+            entry?: CampaignLogEntry;
+            sentCount?: number;
+            failedCount?: number;
+          };
+
+          if (evt.type === "started") {
+            setProgress({
+              total: evt.total ?? targets.length,
+              sent: 0,
+              failed: 0,
+            });
+          } else if (evt.type === "waiting") {
+            setWaitingNote(
+              `Waiting ${evt.delaySeconds}s before sending to ${evt.recipientName}...`
+            );
+          } else if (evt.type === "log" && evt.entry) {
+            setWaitingNote(null);
+            setLiveLogs((prev) => [evt.entry!, ...prev]);
+            setProgress((prev) => ({
+              ...prev,
+              sent: evt.sentCount ?? prev.sent,
+              failed: evt.failedCount ?? prev.failed,
+            }));
+          } else if (evt.type === "completed") {
+            setWaitingNote(null);
+          }
+        }
+      }
+
+      onCampaignComplete();
+    } catch (err) {
+      if ((err as Error).name !== "AbortError") {
+        setError(err instanceof Error ? err.message : "Campaign failed");
+      }
+    } finally {
+      setRunning(false);
+      setWaitingNote(null);
+      abortRef.current = null;
+    }
+  }
+
+  function handleStopCampaign() {
+    abortRef.current?.abort();
+  }
+
+  const completedCount = progress.sent + progress.failed;
+  const pct =
+    progress.total > 0 ? Math.round((completedCount / progress.total) * 100) : 0;
+
+  return (
+    <div className="flex-1 flex flex-col min-h-0 overflow-y-auto">
+      <header className="px-5 py-3.5 border-b border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-950">
+        <h2 className="text-base font-semibold text-slate-900 dark:text-slate-100">
+          Message Campaign Sender
+        </h2>
+      </header>
+
+      <div className="p-5 grid grid-cols-1 xl:grid-cols-12 gap-5">
+        {/* Composer Form */}
+        <form
+          onSubmit={handleStartCampaign}
+          className="xl:col-span-6 space-y-4 bg-white dark:bg-slate-950 border border-slate-200 dark:border-slate-800 rounded-2xl p-5"
+        >
+          <div>
+            <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1.5">
+              1. Select Page
+            </label>
+            <select
+              value={selectedPageId}
+              onChange={(e) => {
+                setSelectedPageId(e.target.value);
+                setSelectedKeys([]);
+              }}
+              disabled={running || pages.length === 0}
+              className="w-full px-3 py-2 text-xs rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-900 text-slate-900 dark:text-slate-100"
+            >
+              {pages.length === 0 ? (
+                <option value="all">No pages connected</option>
+              ) : (
+                <>
+                  <option value="all">
+                    All Connected Pages ({allConversations.length} recipients)
+                  </option>
+                  {pages.map((p) => (
+                    <option key={p.id} value={p.id}>
+                      {p.name} ({p.conversationCount} recipients)
+                    </option>
+                  ))}
+                </>
+              )}
+            </select>
+          </div>
+
+          {/* Recipients */}
+          <div>
+            <div className="flex items-center justify-between mb-1.5">
+              <label className="text-xs font-semibold text-slate-700 dark:text-slate-300 flex items-center gap-1.5">
+                <Users className="h-3.5 w-3.5" />
+                2. Select Recipients ({selectedKeys.length}/
+                {pageRecipients.length})
+              </label>
+              <div className="flex items-center gap-2 text-[11px]">
+                <button
+                  type="button"
+                  onClick={selectAllRecipients}
+                  disabled={running || pageRecipients.length === 0}
+                  className="text-blue-600 hover:underline disabled:opacity-50"
+                >
+                  Select all
+                </button>
+                <button
+                  type="button"
+                  onClick={clearRecipients}
+                  disabled={running || selectedKeys.length === 0}
+                  className="text-slate-500 hover:underline disabled:opacity-50"
+                >
+                  Clear
+                </button>
+              </div>
+            </div>
+
+            <div className="max-h-52 overflow-y-auto border border-slate-200 dark:border-slate-800 rounded-xl divide-y divide-slate-100 dark:divide-slate-800/70">
+              {pageRecipients.length === 0 ? (
+                <p className="p-4 text-xs text-slate-400 text-center">
+                  No recipients found yet.
+                </p>
+              ) : (
+                pageRecipients.map((r) => {
+                  const key = makeKey(r);
+                  const checked = selectedKeys.includes(key);
+                  return (
+                    <label
+                      key={r.id}
+                      className="flex items-center justify-between gap-2.5 px-3 py-2 text-xs hover:bg-slate-50 dark:hover:bg-slate-900 cursor-pointer"
+                    >
+                      <div className="flex items-center gap-2.5 min-w-0">
+                        <input
+                          type="checkbox"
+                          checked={checked}
+                          disabled={running}
+                          onChange={() => toggleRecipient(key)}
+                          className="rounded border-slate-300 text-blue-600"
+                        />
+                        <span className="font-medium text-slate-800 dark:text-slate-200 truncate">
+                          {r.participantName}
+                        </span>
+                      </div>
+                      {selectedPageId === "all" && (
+                        <span className="text-[11px] text-blue-600 dark:text-blue-400 truncate shrink-0">
+                          {r.pageName}
+                        </span>
+                      )}
+                    </label>
+                  );
+                })
+              )}
+            </div>
+          </div>
+
+          {/* Message */}
+          <div>
+            <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1.5">
+              3. Campaign Message
+            </label>
+            <textarea
+              rows={4}
+              value={messageTemplate}
+              onChange={(e) => setMessageTemplate(e.target.value)}
+              disabled={running}
+              placeholder="Write your message..."
+              className="w-full px-3 py-2 text-xs rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-900 text-slate-900 dark:text-slate-100 focus:outline-none focus:ring-2 focus:ring-blue-500"
+            />
+          </div>
+
+          {/* Delay */}
+          <div>
+            <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1.5">
+              4. Delay Between Sends (seconds)
+            </label>
+            <div className="flex items-center gap-2">
+              <input
+                type="number"
+                min={0}
+                max={60}
+                step={1}
+                value={delaySeconds}
+                disabled={running}
+                onChange={(e) =>
+                  setDelaySeconds(Math.max(0, Number(e.target.value)))
+                }
+                className="w-20 px-3 py-1.5 text-xs rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-900"
+              />
+              <div className="flex items-center gap-1">
+                {[0, 2, 5, 10].map((sec) => (
+                  <button
+                    key={sec}
+                    type="button"
+                    disabled={running}
+                    onClick={() => setDelaySeconds(sec)}
+                    className={`px-2 py-1 rounded-md text-[11px] font-medium transition-colors ${
+                      delaySeconds === sec
+                        ? "bg-slate-900 text-white dark:bg-slate-100 dark:text-slate-900"
+                        : "bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-300"
+                    }`}
+                  >
+                    {sec}s
+                  </button>
+                ))}
+              </div>
+            </div>
+          </div>
+
+          {error && (
+            <div className="p-2.5 rounded-xl bg-rose-50 dark:bg-rose-950/50 border border-rose-200 dark:border-rose-800 text-xs text-rose-700 dark:text-rose-300">
+              {error}
+            </div>
+          )}
+
+          <div className="flex items-center gap-2 pt-1">
+            <button
+              type="submit"
+              disabled={
+                running ||
+                selectedKeys.length === 0 ||
+                !messageTemplate.trim()
+              }
+              className="flex-1 inline-flex items-center justify-center gap-2 px-4 py-2.5 rounded-xl text-xs font-semibold bg-blue-600 hover:bg-blue-700 text-white transition-colors disabled:opacity-50"
+            >
+              <Play className="h-3.5 w-3.5" />
+              {running
+                ? `Sending (${completedCount}/${progress.total})...`
+                : `Launch Campaign (${selectedKeys.length} recipient${selectedKeys.length === 1 ? "" : "s"})`}
+            </button>
+
+            {running && (
+              <button
+                type="button"
+                onClick={handleStopCampaign}
+                className="inline-flex items-center gap-1.5 px-3.5 py-2.5 rounded-xl text-xs font-semibold bg-rose-600 hover:bg-rose-700 text-white"
+              >
+                <Square className="h-3.5 w-3.5" />
+                Stop
+              </button>
+            )}
+          </div>
+        </form>
+
+        {/* Live Logs & History */}
+        <div className="xl:col-span-6 space-y-5">
+          <div className="bg-white dark:bg-slate-950 border border-slate-200 dark:border-slate-800 rounded-2xl p-5 space-y-4">
+            <div className="flex items-center justify-between">
+              <h3 className="text-sm font-semibold text-slate-900 dark:text-slate-100">
+                Live Delivery Logs
+              </h3>
+              <div className="flex items-center gap-2 text-xs">
+                <span className="px-2 py-0.5 rounded-full bg-emerald-50 dark:bg-emerald-950/50 text-emerald-700 dark:text-emerald-300 font-medium">
+                  Sent: {progress.sent}
+                </span>
+                <span className="px-2 py-0.5 rounded-full bg-rose-50 dark:bg-rose-950/50 text-rose-700 dark:text-rose-300 font-medium">
+                  Failed: {progress.failed}
+                </span>
+              </div>
+            </div>
+
+            {progress.total > 0 && (
+              <div className="space-y-1.5">
+                <div className="h-2 rounded-full bg-slate-100 dark:bg-slate-800 overflow-hidden">
+                  <div
+                    className="h-full bg-blue-600 transition-all duration-300"
+                    style={{ width: `${pct}%` }}
+                  />
+                </div>
+                <div className="flex items-center justify-between text-[11px] text-slate-500">
+                  <span>
+                    {completedCount} of {progress.total} processed ({pct}%)
+                  </span>
+                  {waitingNote && (
+                    <span className="inline-flex items-center gap-1 text-amber-600 dark:text-amber-400">
+                      <Clock className="h-3 w-3 animate-pulse" />
+                      {waitingNote}
+                    </span>
+                  )}
+                </div>
+              </div>
+            )}
+
+            <div className="max-h-72 overflow-y-auto divide-y divide-slate-100 dark:divide-slate-800/70 border border-slate-200 dark:border-slate-800 rounded-xl">
+              {liveLogs.length === 0 ? (
+                <p className="p-6 text-center text-xs text-slate-400">
+                  Launch a campaign to stream live delivery logs here.
+                </p>
+              ) : (
+                liveLogs.map((log) => (
+                  <div
+                    key={log.id}
+                    className="p-3 text-xs flex items-start justify-between gap-3"
+                  >
+                    <div className="flex items-start gap-2.5 min-w-0">
+                      {log.status === "sent" ? (
+                        <CheckCircle2 className="h-4 w-4 text-emerald-500 shrink-0 mt-0.5" />
+                      ) : (
+                        <AlertCircle className="h-4 w-4 text-rose-500 shrink-0 mt-0.5" />
+                      )}
+                      <div className="min-w-0">
+                        <p className="font-medium text-slate-900 dark:text-slate-100">
+                          {log.recipientName}{" "}
+                          <span className="text-[11px] font-normal text-blue-600 dark:text-blue-400">
+                            · {log.pageName}
+                          </span>
+                        </p>
+                        {log.status === "sent" ? (
+                          <p className="text-[11px] text-slate-500">
+                            Delivered
+                          </p>
+                        ) : (
+                          <p className="text-[11px] text-rose-600 dark:text-rose-400">
+                            {log.error}
+                          </p>
+                        )}
+                      </div>
+                    </div>
+                    <span
+                      className={`px-2 py-0.5 rounded-md text-[10px] font-semibold uppercase shrink-0 ${
+                        log.status === "sent"
+                          ? "bg-emerald-100 text-emerald-700 dark:bg-emerald-950/60 dark:text-emerald-300"
+                          : "bg-rose-100 text-rose-700 dark:bg-rose-950/60 dark:text-rose-300"
+                      }`}
+                    >
+                      {log.status}
+                    </span>
+                  </div>
+                ))
+              )}
+            </div>
+          </div>
+
+          {history.length > 0 && (
+            <div className="bg-white dark:bg-slate-950 border border-slate-200 dark:border-slate-800 rounded-2xl p-5 space-y-3">
+              <h3 className="text-sm font-semibold text-slate-900 dark:text-slate-100">
+                Recent Campaigns
+              </h3>
+              <div className="space-y-2">
+                {history.slice(0, 5).map((run) => (
+                  <div
+                    key={run.id}
+                    className="p-3 rounded-xl border border-slate-100 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-900/40 flex items-center justify-between gap-3 text-xs"
+                  >
+                    <div className="min-w-0">
+                      <p className="font-medium text-slate-900 dark:text-slate-100 truncate">
+                        {run.pageName} · {run.totalRecipients} recipients (
+                        {run.delaySeconds}s delay)
+                      </p>
+                      <p className="text-[11px] text-slate-500 truncate">
+                        {run.messageTemplate}
+                      </p>
+                    </div>
+                    <div className="flex items-center gap-2 shrink-0 text-[11px] font-medium">
+                      <span className="text-emerald-600 dark:text-emerald-400">
+                        {run.sentCount} sent
+                      </span>
+                      <span className="text-rose-600 dark:text-rose-400">
+                        {run.failedCount} failed
+                      </span>
+                    </div>
+                  </div>
+                ))}
+              </div>
+            </div>
+          )}
+        </div>
+      </div>
+    </div>
+  );
+}
