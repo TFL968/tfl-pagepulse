@@ -89,15 +89,26 @@ export function DashboardClient({
   }
 
   const refreshData = useCallback(async (pageFilter: string) => {
-    const [sessionRes, allInboxRes, campaignsRes] = await Promise.all([
-      fetch("/api/auth/session", { cache: "no-store" }),
+    const sessionRes = await fetch("/api/auth/session", { cache: "no-store" });
+    if (!sessionRes.ok) return;
+
+    const sessionData = (await sessionRes.json()) as SessionInfo;
+    setSession(sessionData);
+
+    if (!sessionData.authenticated) {
+      setAllConversations([]);
+      setConversations([]);
+      setPages([]);
+      setTotalUnread(0);
+      setCampaigns([]);
+      return;
+    }
+
+    const [allInboxRes, campaignsRes] = await Promise.all([
       fetch("/api/inbox?pageId=all", { cache: "no-store" }),
       fetch("/api/campaigns", { cache: "no-store" }),
     ]);
 
-    if (sessionRes.ok) {
-      setSession((await sessionRes.json()) as SessionInfo);
-    }
     if (allInboxRes.ok) {
       const data = (await allInboxRes.json()) as {
         conversations: Conversation[];
@@ -269,7 +280,31 @@ export function DashboardClient({
           </div>
         )}
 
-        {activeTab === "inbox" ? (
+        {!session?.authenticated ? (
+          <div className="flex-1 flex flex-col items-center justify-center p-8 text-center space-y-4">
+            {/* eslint-disable-next-line @next/next/no-img-element */}
+            <img
+              src="/tfl-pagepulse-logo.jpg"
+              alt="TFL PagePulse"
+              className="h-16 w-16 rounded-2xl object-cover shadow-md border border-slate-200 dark:border-slate-800"
+            />
+            <div className="space-y-1">
+              <h2 className="text-lg font-bold text-slate-900 dark:text-slate-100">
+                TFL PagePulse
+              </h2>
+              <p className="text-xs text-slate-500 dark:text-slate-400">
+                Connect your Facebook account to access your Pages, Inbox, and
+                Campaigns.
+              </p>
+            </div>
+            <a
+              href="/api/auth/facebook"
+              className="inline-flex items-center justify-center gap-2 px-5 py-2.5 rounded-xl text-xs font-semibold bg-[#1877F2] hover:bg-[#166FE5] text-white shadow-sm transition-colors"
+            >
+              Connect Facebook Pages
+            </a>
+          </div>
+        ) : activeTab === "inbox" ? (
           <InboxView
             pages={pages}
             conversations={conversations}

@@ -1,4 +1,5 @@
 import { NextResponse } from "next/server";
+import { getSession } from "@/lib/auth/session";
 import { sendPageMessage } from "@/lib/facebook/graph";
 import {
   appendCampaignLog,
@@ -41,6 +42,10 @@ interface CampaignTargetInput {
 }
 
 export async function POST(req: Request) {
+  const session = await getSession();
+  if (!session) {
+    return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
+  }
   const body = (await req.json()) as {
     pageId?: string;
     recipientIds?: string[];
