@@ -9,6 +9,7 @@ import {
   Square,
   Users,
 } from "lucide-react";
+import { Avatar } from "@/components/Avatar";
 import type {
   CampaignLogEntry,
   CampaignRun,
@@ -274,6 +275,11 @@ export function CampaignView({
                           disabled={running}
                           onChange={() => toggleRecipient(key)}
                           className="rounded border-slate-300 text-blue-600"
+                        />
+                        <Avatar
+                          name={r.participantName}
+                          src={r.participantAvatar}
+                          size="sm"
                         />
                         <span className="font-medium text-slate-800 dark:text-slate-200 truncate">
                           {r.participantName}

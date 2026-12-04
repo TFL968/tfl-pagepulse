@@ -7,10 +7,13 @@ import {
   LogOut,
   Megaphone,
   MessageCircle,
+  Moon,
   RefreshCw,
   Send,
+  Sun,
   Webhook,
 } from "lucide-react";
+import { Avatar } from "@/components/Avatar";
 import type { PublicPage } from "@/types/facebook";
 
 export interface SessionInfo {
@@ -41,12 +44,14 @@ interface SidebarProps {
   syncing: boolean;
   loadingDemo: boolean;
   socialLinks: SocialLinks;
+  darkMode: boolean;
   onSelectPage: (pageId: string) => void;
   onSelectTab: (tab: "inbox" | "campaigns") => void;
   onSyncPages: () => void;
   onDisconnect: () => void;
   onLoadDemo: () => void;
   onOpenWebhookInfo: () => void;
+  onToggleDarkMode: () => void;
 }
 
 export function Sidebar({
@@ -58,12 +63,13 @@ export function Sidebar({
   syncing,
   loadingDemo,
   socialLinks,
+  darkMode,
   onSelectPage,
   onSelectTab,
   onSyncPages,
   onDisconnect,
-  onLoadDemo,
   onOpenWebhookInfo,
+  onToggleDarkMode,
 }: SidebarProps) {
   return (
     <aside className="w-full lg:w-72 shrink-0 border-b lg:border-b-0 lg:border-r border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-950 flex flex-col">
@@ -80,14 +86,28 @@ export function Sidebar({
             TFL PagePulse
           </h1>
         </div>
-        <button
-          type="button"
-          onClick={onOpenWebhookInfo}
-          title="Webhook & App Setup"
-          className="p-2 rounded-lg text-slate-500 hover:text-slate-900 dark:hover:text-slate-100 hover:bg-slate-100 dark:hover:bg-slate-800 transition-colors"
-        >
-          <Webhook className="h-4 w-4" />
-        </button>
+        <div className="flex items-center gap-1">
+          <button
+            type="button"
+            onClick={onToggleDarkMode}
+            title={darkMode ? "Switch to Light Mode" : "Switch to Dark Mode"}
+            className="p-2 rounded-lg text-slate-500 hover:text-slate-900 dark:hover:text-slate-100 hover:bg-slate-100 dark:hover:bg-slate-800 transition-colors"
+          >
+            {darkMode ? (
+              <Sun className="h-4 w-4 text-amber-400" />
+            ) : (
+              <Moon className="h-4 w-4" />
+            )}
+          </button>
+          <button
+            type="button"
+            onClick={onOpenWebhookInfo}
+            title="Webhook & App Setup"
+            className="p-2 rounded-lg text-slate-500 hover:text-slate-900 dark:hover:text-slate-100 hover:bg-slate-100 dark:hover:bg-slate-800 transition-colors"
+          >
+            <Webhook className="h-4 w-4" />
+          </button>
+        </div>
       </div>
 
       {/* 4 Social & Support Link Buttons */}
@@ -275,6 +295,7 @@ export function Sidebar({
                 }`}
               >
                 <div className="flex items-center gap-2 min-w-0">
+                  <Avatar name={page.name} src={page.pictureUrl} size="sm" />
                   <span
                     className={`h-2 w-2 rounded-full shrink-0 ${
                       page.webhookSubscribed

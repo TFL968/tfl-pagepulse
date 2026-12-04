@@ -44,6 +44,7 @@ export function DashboardClient({
   const [syncing, setSyncing] = useState(false);
   const [loadingDemo, setLoadingDemo] = useState(false);
   const [webhookModalOpen, setWebhookModalOpen] = useState(false);
+  const [darkMode, setDarkMode] = useState(false);
 
   const [banner, setBanner] = useState<{
     type: "error" | "success";
@@ -59,6 +60,33 @@ export function DashboardClient({
           }
         : null
   );
+
+  useEffect(() => {
+    const timer = setTimeout(() => {
+      try {
+        const savedTheme = localStorage.getItem("tfl_pagepulse_theme");
+        const isDark = savedTheme === "dark";
+        setDarkMode(isDark);
+        document.documentElement.classList.toggle("dark", isDark);
+      } catch {
+        // ignore storage errors
+      }
+    }, 0);
+    return () => clearTimeout(timer);
+  }, []);
+
+  function handleToggleDarkMode() {
+    setDarkMode((prev) => {
+      const next = !prev;
+      document.documentElement.classList.toggle("dark", next);
+      try {
+        localStorage.setItem("tfl_pagepulse_theme", next ? "dark" : "light");
+      } catch {
+        // ignore storage errors
+      }
+      return next;
+    });
+  }
 
   const refreshData = useCallback(async (pageFilter: string) => {
     const [sessionRes, allInboxRes, campaignsRes] = await Promise.all([
@@ -203,6 +231,7 @@ export function DashboardClient({
         syncing={syncing}
         loadingDemo={loadingDemo}
         socialLinks={FIXED_SOCIAL_LINKS}
+        darkMode={darkMode}
         onSelectPage={(id) => {
           setSelectedPageId(id);
           setSelectedConversationId(null);
@@ -212,6 +241,7 @@ export function DashboardClient({
         onDisconnect={handleDisconnect}
         onLoadDemo={handleLoadDemo}
         onOpenWebhookInfo={() => setWebhookModalOpen(true)}
+        onToggleDarkMode={handleToggleDarkMode}
       />
 
       <main className="flex-1 flex flex-col min-h-0">
