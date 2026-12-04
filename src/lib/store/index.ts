@@ -34,6 +34,33 @@ function getRedisConfig(): { url: string; token: string } | null {
   return null;
 }
 
+function normalizeStore(raw: unknown): StoreData {
+  let parsed: unknown = raw;
+  if (typeof parsed === "string") {
+    try {
+      parsed = JSON.parse(parsed);
+    } catch {
+      parsed = null;
+    }
+  }
+  if (typeof parsed === "string") {
+    try {
+      parsed = JSON.parse(parsed);
+    } catch {
+      parsed = null;
+    }
+  }
+  const obj = (parsed && typeof parsed === "object" ? parsed : {}) as Partial<StoreData>;
+  return {
+    pages: obj.pages && typeof obj.pages === "object" ? obj.pages : {},
+    conversations:
+      obj.conversations && typeof obj.conversations === "object"
+        ? obj.conversations
+        : {},
+    campaigns: Array.isArray(obj.campaigns) ? obj.campaigns : [],
+  };
+}
+
 async function readFromRedis(url: string, token: string): Promise<StoreData> {
   const res = await fetch(`${url}/get/${encodeURIComponent(STORE_KEY)}`, {
     headers: { Authorization: `Bearer ${token}` },
@@ -42,9 +69,9 @@ async function readFromRedis(url: string, token: string): Promise<StoreData> {
   if (!res.ok) {
     throw new Error(`Redis GET failed: ${res.status}`);
   }
-  const data = (await res.json()) as { result?: string | null };
+  const data = (await res.json()) as { result?: unknown };
   if (!data.result) return structuredClone(DEFAULT_STORE);
-  return JSON.parse(data.result) as StoreData;
+  return normalizeStore(data.result);
 }
 
 async function writeToRedis(
@@ -52,13 +79,13 @@ async function writeToRedis(
   token: string,
   store: StoreData
 ): Promise<void> {
-  const res = await fetch(`${url}/set/${encodeURIComponent(STORE_KEY)}`, {
+  const res = await fetch(url, {
     method: "POST",
     headers: {
       Authorization: `Bearer ${token}`,
       "Content-Type": "application/json",
     },
-    body: JSON.stringify(JSON.stringify(store)),
+    body: JSON.stringify(["SET", STORE_KEY, JSON.stringify(store)]),
     cache: "no-store",
   });
   if (!res.ok) {
