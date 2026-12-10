@@ -26,6 +26,24 @@ interface CampaignViewProps {
   onCampaignComplete: () => void;
 }
 
+function sleep(ms: number, signal: AbortSignal): Promise<void> {
+  return new Promise((resolve, reject) => {
+    if (signal.aborted) {
+      reject(new DOMException("Aborted", "AbortError"));
+      return;
+    }
+    const timer = setTimeout(resolve, ms);
+    signal.addEventListener(
+      "abort",
+      () => {
+        clearTimeout(timer);
+        reject(new DOMException("Aborted", "AbortError"));
+      },
+      { once: true }
+    );
+  });
+}
+
 export function CampaignView({
   pages,
   allConversations,
@@ -81,9 +99,19 @@ export function CampaignView({
     e.preventDefault();
     if (selectedKeys.length === 0 || !messageTemplate.trim()) return;
 
+    const validButtons = buttons.filter(
+      (b) => b.title.trim() && b.url.trim()
+    );
     const targets = selectedKeys.map((key) => {
       const [pageId, recipientId] = key.split("::");
-      return { pageId, recipientId };
+      const conv = allConversations.find(
+        (c) => c.pageId === pageId && c.participantId === recipientId
+      );
+      return {
+        pageId,
+        recipientId,
+        recipientName: conv?.participantName || `User ${recipientId.slice(-6)}`,
+      };
     });
 
     setRunning(true);
@@ -99,72 +127,70 @@ export function CampaignView({
     const controller = new AbortController();
     abortRef.current = controller;
 
+    let campaignId: string | null = null;
+
     try {
-      const res = await fetch("/api/campaigns/send", {
+      const startRes = await fetch("/api/campaigns/run", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         signal: controller.signal,
         body: JSON.stringify({
+          action: "start",
           pageId: selectedPageId,
-          targets,
-          messageTemplate: messageTemplate.trim(),
-          buttons: buttons.filter((b) => b.title.trim() && b.url.trim()),
+          totalRecipients: targets.length,
           delaySeconds,
+          messageTemplate: messageTemplate.trim(),
         }),
       });
 
-      if (!res.ok || !res.body) {
-        const errPayload = (await res.json().catch(() => ({}))) as {
+      const startData = (await startRes.json().catch(() => ({}))) as {
+        campaignId?: string;
+        error?: string;
+      };
+      if (!startRes.ok || !startData.campaignId) {
+        throw new Error(startData.error || "Failed to start campaign");
+      }
+      campaignId = startData.campaignId;
+
+      for (let i = 0; i < targets.length; i++) {
+        if (controller.signal.aborted) break;
+
+        const target = targets[i];
+        if (i > 0 && delaySeconds > 0) {
+          setWaitingNote(
+            `Waiting ${delaySeconds}s before sending to ${target.recipientName}...`
+          );
+          await sleep(delaySeconds * 1000, controller.signal);
+          setWaitingNote(null);
+        }
+
+        const sendRes = await fetch("/api/campaigns/run", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          signal: controller.signal,
+          body: JSON.stringify({
+            action: "send",
+            campaignId,
+            pageId: target.pageId,
+            recipientId: target.recipientId,
+            messageTemplate: messageTemplate.trim(),
+            buttons: validButtons,
+          }),
+        });
+
+        const sendData = (await sendRes.json().catch(() => ({}))) as {
+          entry?: CampaignLogEntry;
           error?: string;
         };
-        throw new Error(errPayload.error || "Failed to start campaign");
-      }
-
-      const reader = res.body.getReader();
-      const decoder = new TextDecoder();
-      let buffer = "";
-
-      while (true) {
-        const { done, value } = await reader.read();
-        if (done) break;
-        buffer += decoder.decode(value, { stream: true });
-
-        const lines = buffer.split("\n");
-        buffer = lines.pop() ?? "";
-
-        for (const line of lines) {
-          if (!line.trim()) continue;
-          const evt = JSON.parse(line) as {
-            type: string;
-            total?: number;
-            delaySeconds?: number;
-            recipientName?: string;
-            entry?: CampaignLogEntry;
-            sentCount?: number;
-            failedCount?: number;
-          };
-
-          if (evt.type === "started") {
-            setProgress({
-              total: evt.total ?? targets.length,
-              sent: 0,
-              failed: 0,
-            });
-          } else if (evt.type === "waiting") {
-            setWaitingNote(
-              `Waiting ${evt.delaySeconds}s before sending to ${evt.recipientName}...`
-            );
-          } else if (evt.type === "log" && evt.entry) {
-            setWaitingNote(null);
-            setLiveLogs((prev) => [evt.entry!, ...prev]);
-            setProgress((prev) => ({
-              ...prev,
-              sent: evt.sentCount ?? prev.sent,
-              failed: evt.failedCount ?? prev.failed,
-            }));
-          } else if (evt.type === "completed") {
-            setWaitingNote(null);
-          }
+        if (sendData.entry) {
+          setLiveLogs((prev) => [sendData.entry!, ...prev]);
+          setProgress((prev) => ({
+            ...prev,
+            sent: prev.sent + (sendData.entry!.status === "sent" ? 1 : 0),
+            failed: prev.failed + (sendData.entry!.status === "failed" ? 1 : 0),
+          }));
+        } else if (!sendRes.ok) {
+          throw new Error(sendData.error || "Failed to send message");
         }
       }
 
@@ -174,9 +200,17 @@ export function CampaignView({
         setError(err instanceof Error ? err.message : "Campaign failed");
       }
     } finally {
+      if (campaignId) {
+        await fetch("/api/campaigns/run", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ action: "complete", campaignId }),
+        }).catch(() => undefined);
+      }
       setRunning(false);
       setWaitingNote(null);
       abortRef.current = null;
+      onCampaignComplete();
     }
   }
 
