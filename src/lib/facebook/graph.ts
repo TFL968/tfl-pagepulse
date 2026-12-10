@@ -288,17 +288,57 @@ export async function fetchUserProfile(
   }
 }
 
+export interface MessengerButton {
+  type: "web_url" | "postback";
+  title: string;
+  url?: string;
+  payload?: string;
+}
+
 export async function sendPageMessage(params: {
   pageAccessToken: string;
   recipientId: string;
   text: string;
+  buttons?: MessengerButton[];
   messagingType?: "RESPONSE" | "UPDATE" | "MESSAGE_TAG";
   tag?: string;
 }): Promise<{ recipient_id: string; message_id: string }> {
+  const validButtons = (params.buttons ?? [])
+    .filter((b) => b.title.trim() && (b.type === "web_url" ? b.url?.trim() : true))
+    .slice(0, 3)
+    .map((b) => {
+      const safeTitle = Array.from(b.title.trim()).slice(0, 20).join("");
+      return b.type === "web_url"
+        ? {
+            type: "web_url",
+            url: b.url!.trim(),
+            title: safeTitle,
+          }
+        : {
+            type: "postback",
+            title: safeTitle,
+            payload: (b.payload || b.title).trim(),
+          };
+    });
+
+  const messagePayload =
+    validButtons.length > 0
+      ? {
+          attachment: {
+            type: "template",
+            payload: {
+              template_type: "button",
+              text: params.text.slice(0, 640),
+              buttons: validButtons,
+            },
+          },
+        }
+      : { text: params.text };
+
   const body: Record<string, unknown> = {
     recipient: { id: params.recipientId },
     messaging_type: params.messagingType ?? "RESPONSE",
-    message: { text: params.text },
+    message: messagePayload,
   };
   if (params.messagingType === "MESSAGE_TAG" && params.tag) {
     body.tag = params.tag;
