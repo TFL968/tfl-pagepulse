@@ -24,6 +24,7 @@ interface CampaignViewProps {
   allConversations: Conversation[];
   history: CampaignRun[];
   onCampaignComplete: () => void;
+  onRunningChange?: (running: boolean) => void;
 }
 
 function sleep(ms: number, signal: AbortSignal): Promise<void> {
@@ -49,6 +50,7 @@ export function CampaignView({
   allConversations,
   history,
   onCampaignComplete,
+  onRunningChange,
 }: CampaignViewProps) {
   const [selectedPageId, setSelectedPageId] = useState<string>("all");
   const [selectedKeys, setSelectedKeys] = useState<string[]>([]);
@@ -72,10 +74,18 @@ export function CampaignView({
 
   const abortRef = useRef<AbortController | null>(null);
 
+  const syncedPageIds = useMemo(
+    () => new Set(pages.map((p) => p.id)),
+    [pages]
+  );
+
   const pageRecipients = useMemo(() => {
-    if (selectedPageId === "all") return allConversations;
-    return allConversations.filter((c) => c.pageId === selectedPageId);
-  }, [allConversations, selectedPageId]);
+    const syncedOnly = allConversations.filter((c) =>
+      syncedPageIds.has(c.pageId)
+    );
+    if (selectedPageId === "all") return syncedOnly;
+    return syncedOnly.filter((c) => c.pageId === selectedPageId);
+  }, [allConversations, selectedPageId, syncedPageIds]);
 
   function makeKey(conv: Conversation): string {
     return `${conv.pageId}::${conv.participantId}`;
@@ -115,6 +125,7 @@ export function CampaignView({
     });
 
     setRunning(true);
+    onRunningChange?.(true);
     setError(null);
     setWaitingNote(null);
     setLiveLogs([]);
@@ -164,33 +175,68 @@ export function CampaignView({
           setWaitingNote(null);
         }
 
-        const sendRes = await fetch("/api/campaigns/run", {
-          method: "POST",
-          headers: { "Content-Type": "application/json" },
-          signal: controller.signal,
-          body: JSON.stringify({
-            action: "send",
+        try {
+          const sendRes = await fetch("/api/campaigns/run", {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            signal: controller.signal,
+            body: JSON.stringify({
+              action: "send",
+              campaignId,
+              pageId: target.pageId,
+              recipientId: target.recipientId,
+              messageTemplate: messageTemplate.trim(),
+              buttons: validButtons,
+            }),
+          });
+
+          const sendData = (await sendRes.json().catch(() => ({}))) as {
+            entry?: CampaignLogEntry;
+            error?: string;
+          };
+          if (sendData.entry) {
+            setLiveLogs((prev) => [sendData.entry!, ...prev]);
+            setProgress((prev) => ({
+              ...prev,
+              sent: prev.sent + (sendData.entry!.status === "sent" ? 1 : 0),
+              failed:
+                prev.failed + (sendData.entry!.status === "failed" ? 1 : 0),
+            }));
+          } else {
+            const fallbackEntry: CampaignLogEntry = {
+              id: `log_${Date.now()}_${i}`,
+              campaignId,
+              pageId: target.pageId,
+              pageName: target.pageId,
+              recipientId: target.recipientId,
+              recipientName: target.recipientName,
+              message: messageTemplate.trim(),
+              status: "failed",
+              error: sendData.error || `HTTP ${sendRes.status}`,
+              timestamp: new Date().toISOString(),
+            };
+            setLiveLogs((prev) => [fallbackEntry, ...prev]);
+            setProgress((prev) => ({ ...prev, failed: prev.failed + 1 }));
+          }
+        } catch (sendErr) {
+          if ((sendErr as Error).name === "AbortError") {
+            throw sendErr;
+          }
+          const fallbackEntry: CampaignLogEntry = {
+            id: `log_${Date.now()}_${i}`,
             campaignId,
             pageId: target.pageId,
+            pageName: target.pageId,
             recipientId: target.recipientId,
-            messageTemplate: messageTemplate.trim(),
-            buttons: validButtons,
-          }),
-        });
-
-        const sendData = (await sendRes.json().catch(() => ({}))) as {
-          entry?: CampaignLogEntry;
-          error?: string;
-        };
-        if (sendData.entry) {
-          setLiveLogs((prev) => [sendData.entry!, ...prev]);
-          setProgress((prev) => ({
-            ...prev,
-            sent: prev.sent + (sendData.entry!.status === "sent" ? 1 : 0),
-            failed: prev.failed + (sendData.entry!.status === "failed" ? 1 : 0),
-          }));
-        } else if (!sendRes.ok) {
-          throw new Error(sendData.error || "Failed to send message");
+            recipientName: target.recipientName,
+            message: messageTemplate.trim(),
+            status: "failed",
+            error:
+              sendErr instanceof Error ? sendErr.message : "Network error",
+            timestamp: new Date().toISOString(),
+          };
+          setLiveLogs((prev) => [fallbackEntry, ...prev]);
+          setProgress((prev) => ({ ...prev, failed: prev.failed + 1 }));
         }
       }
 
@@ -208,6 +254,7 @@ export function CampaignView({
         }).catch(() => undefined);
       }
       setRunning(false);
+      onRunningChange?.(false);
       setWaitingNote(null);
       abortRef.current = null;
       onCampaignComplete();

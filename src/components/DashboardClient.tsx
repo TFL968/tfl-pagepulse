@@ -45,6 +45,7 @@ export function DashboardClient({
   const [loadingDemo, setLoadingDemo] = useState(false);
   const [webhookModalOpen, setWebhookModalOpen] = useState(false);
   const [darkMode, setDarkMode] = useState(false);
+  const [campaignRunning, setCampaignRunning] = useState(false);
 
   const [banner, setBanner] = useState<{
     type: "error" | "success";
@@ -140,14 +141,16 @@ export function DashboardClient({
       void run();
     }, 0);
     const interval = setInterval(() => {
-      void run();
+      if (!campaignRunning && activeTab === "inbox") {
+        void run();
+      }
     }, 5000);
     return () => {
       active = false;
       clearTimeout(initialTimer);
       clearInterval(interval);
     };
-  }, [refreshData, selectedPageId]);
+  }, [refreshData, selectedPageId, campaignRunning, activeTab]);
 
   async function handleSyncPages() {
     setSyncing(true);
@@ -321,6 +324,7 @@ export function DashboardClient({
             allConversations={allConversations}
             history={campaigns}
             onCampaignComplete={() => refreshData(selectedPageId)}
+            onRunningChange={setCampaignRunning}
           />
         )}
       </main>
