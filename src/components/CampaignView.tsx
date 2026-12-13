@@ -60,6 +60,10 @@ export function CampaignView({
   const [buttons, setButtons] = useState<Array<{ title: string; url: string }>>(
     []
   );
+  const [mediaType, setMediaType] = useState<"none" | "image" | "video">(
+    "none"
+  );
+  const [mediaUrl, setMediaUrl] = useState("");
   const [delaySeconds, setDelaySeconds] = useState<number>(2);
 
   const [running, setRunning] = useState(false);
@@ -187,6 +191,10 @@ export function CampaignView({
               recipientId: target.recipientId,
               messageTemplate: messageTemplate.trim(),
               buttons: validButtons,
+              media:
+                mediaType !== "none" && mediaUrl.trim()
+                  ? { type: mediaType, url: mediaUrl.trim() }
+                  : undefined,
             }),
           });
 
@@ -399,6 +407,47 @@ export function CampaignView({
             />
           </div>
 
+          {/* Optional Media (Image or Video URL) */}
+          <div className="space-y-2">
+            <div className="flex items-center justify-between">
+              <label className="text-xs font-semibold text-slate-700 dark:text-slate-300">
+                Media Attachment (Optional: Picture or Video)
+              </label>
+              <div className="flex items-center gap-1">
+                {(["none", "image", "video"] as const).map((t) => (
+                  <button
+                    key={t}
+                    type="button"
+                    disabled={running}
+                    onClick={() => setMediaType(t)}
+                    className={`px-2.5 py-1 rounded-md text-[11px] font-medium capitalize transition-colors ${
+                      mediaType === t
+                        ? "bg-slate-900 text-white dark:bg-slate-100 dark:text-slate-900"
+                        : "bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-300"
+                    }`}
+                  >
+                    {t === "none" ? "None" : t}
+                  </button>
+                ))}
+              </div>
+            </div>
+
+            {mediaType !== "none" && (
+              <input
+                type="url"
+                value={mediaUrl}
+                disabled={running}
+                onChange={(e) => setMediaUrl(e.target.value)}
+                placeholder={
+                  mediaType === "image"
+                    ? "Direct image URL (https://.../photo.jpg)"
+                    : "Direct MP4 video URL (https://.../video.mp4)"
+                }
+                className="w-full px-3 py-2 text-xs rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-900 text-slate-900 dark:text-slate-100 focus:outline-none focus:ring-2 focus:ring-blue-500"
+              />
+            )}
+          </div>
+
           {/* Optional CTA Buttons */}
           <div className="space-y-2">
             <div className="flex items-center justify-between">
@@ -469,29 +518,48 @@ export function CampaignView({
             ))}
 
             {/* Live Messenger Preview */}
-            {(messageTemplate.trim() || buttons.length > 0) && (
+            {(messageTemplate.trim() ||
+              buttons.length > 0 ||
+              (mediaType !== "none" && mediaUrl.trim())) && (
               <div className="pt-1">
                 <p className="text-[11px] font-medium text-slate-400 mb-1.5">
                   Messenger Preview
                 </p>
-                <div className="inline-block max-w-xs rounded-2xl bg-[#F0F2F5] dark:bg-slate-800 px-3.5 py-3 text-xs text-slate-900 dark:text-slate-100 space-y-2.5 shadow-xs">
-                  <p className="whitespace-pre-wrap break-words leading-relaxed">
-                    {messageTemplate || "Your message..."}
-                  </p>
-                  {buttons.some((b) => b.title.trim()) && (
-                    <div className="space-y-1.5">
-                      {buttons
-                        .filter((b) => b.title.trim())
-                        .map((b, i) => (
-                          <div
-                            key={i}
-                            className="w-full text-center px-3 py-2 rounded-xl bg-white dark:bg-slate-900 text-slate-900 dark:text-slate-100 font-medium text-xs shadow-2xs"
-                          >
-                            {b.title}
-                          </div>
-                        ))}
-                    </div>
+                <div className="space-y-1.5">
+                  {mediaType === "image" && mediaUrl.trim() && (
+                    // eslint-disable-next-line @next/next/no-img-element
+                    <img
+                      src={mediaUrl.trim()}
+                      alt="Media preview"
+                      className="max-w-xs rounded-2xl object-cover border border-slate-200 dark:border-slate-700"
+                    />
                   )}
+                  {mediaType === "video" && mediaUrl.trim() && (
+                    <video
+                      src={mediaUrl.trim()}
+                      controls
+                      className="max-w-xs rounded-2xl border border-slate-200 dark:border-slate-700"
+                    />
+                  )}
+                  <div className="inline-block max-w-xs rounded-2xl bg-[#F0F2F5] dark:bg-slate-800 px-3.5 py-3 text-xs text-slate-900 dark:text-slate-100 space-y-2.5 shadow-xs">
+                    <p className="whitespace-pre-wrap break-words leading-relaxed">
+                      {messageTemplate || "Your message..."}
+                    </p>
+                    {buttons.some((b) => b.title.trim()) && (
+                      <div className="space-y-1.5">
+                        {buttons
+                          .filter((b) => b.title.trim())
+                          .map((b, i) => (
+                            <div
+                              key={i}
+                              className="w-full text-center px-3 py-2 rounded-xl bg-white dark:bg-slate-900 text-slate-900 dark:text-slate-100 font-medium text-xs shadow-2xs"
+                            >
+                              {b.title}
+                            </div>
+                          ))}
+                      </div>
+                    )}
+                  </div>
                 </div>
               </div>
             )}

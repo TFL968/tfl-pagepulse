@@ -295,14 +295,56 @@ export interface MessengerButton {
   payload?: string;
 }
 
+export interface MediaAttachmentInput {
+  type: "image" | "video";
+  url: string;
+}
+
 export async function sendPageMessage(params: {
   pageAccessToken: string;
   recipientId: string;
   text: string;
   buttons?: MessengerButton[];
+  media?: MediaAttachmentInput;
   messagingType?: "RESPONSE" | "UPDATE" | "MESSAGE_TAG";
   tag?: string;
 }): Promise<{ recipient_id: string; message_id: string }> {
+  const qs = new URLSearchParams({
+    access_token: params.pageAccessToken,
+  });
+  const endpoint = `${GRAPH_BASE}/me/messages?${qs.toString()}`;
+
+  let lastResult: { recipient_id: string; message_id: string } | null = null;
+
+  // Send image or video attachment first if provided
+  if (params.media?.url?.trim()) {
+    const mediaBody: Record<string, unknown> = {
+      recipient: { id: params.recipientId },
+      messaging_type: params.messagingType ?? "RESPONSE",
+      message: {
+        attachment: {
+          type: params.media.type,
+          payload: {
+            url: params.media.url.trim(),
+            is_reusable: true,
+          },
+        },
+      },
+    };
+    if (params.messagingType === "MESSAGE_TAG" && params.tag) {
+      mediaBody.tag = params.tag;
+    }
+
+    lastResult = await graphFetch<{ recipient_id: string; message_id: string }>(
+      endpoint,
+      {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(mediaBody),
+      }
+    );
+  }
+
   const validButtons = (params.buttons ?? [])
     .filter((b) => b.title.trim() && (b.type === "web_url" ? b.url?.trim() : true))
     .slice(0, 3)
@@ -320,6 +362,10 @@ export async function sendPageMessage(params: {
             payload: (b.payload || b.title).trim(),
           };
     });
+
+  if (!params.text.trim() && validButtons.length === 0 && lastResult) {
+    return lastResult;
+  }
 
   const messagePayload =
     validButtons.length > 0
@@ -344,18 +390,11 @@ export async function sendPageMessage(params: {
     body.tag = params.tag;
   }
 
-  const qs = new URLSearchParams({
-    access_token: params.pageAccessToken,
+  return graphFetch<{ recipient_id: string; message_id: string }>(endpoint, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(body),
   });
-
-  return graphFetch<{ recipient_id: string; message_id: string }>(
-    `${GRAPH_BASE}/me/messages?${qs.toString()}`,
-    {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify(body),
-    }
-  );
 }
 
 export function verifyWebhookSignature(

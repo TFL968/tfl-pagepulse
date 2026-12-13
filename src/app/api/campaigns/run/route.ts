@@ -1,6 +1,10 @@
 import { NextResponse } from "next/server";
 import { getSession } from "@/lib/auth/session";
-import { sendPageMessage, type MessengerButton } from "@/lib/facebook/graph";
+import {
+  sendPageMessage,
+  type MediaAttachmentInput,
+  type MessengerButton,
+} from "@/lib/facebook/graph";
 import {
   appendCampaignLog,
   completeCampaignRun,
@@ -33,6 +37,7 @@ export async function POST(req: Request) {
     delaySeconds?: number;
     messageTemplate?: string;
     buttons?: Array<{ title?: string; url?: string }>;
+    media?: { type?: "image" | "video"; url?: string };
   };
 
   if (body.action === "start") {
@@ -113,6 +118,12 @@ export async function POST(req: Request) {
         url: b.url!.trim(),
       }));
 
+    const media: MediaAttachmentInput | undefined =
+      body.media?.url?.trim() &&
+      (body.media.type === "image" || body.media.type === "video")
+        ? { type: body.media.type, url: body.media.url.trim() }
+        : undefined;
+
     let entry: CampaignLogEntry;
     try {
       if (!page) {
@@ -129,6 +140,7 @@ export async function POST(req: Request) {
             recipientId: body.recipientId,
             text: renderedMessage,
             buttons,
+            media,
             messagingType: "RESPONSE",
           });
           messageId = res.message_id;
@@ -145,6 +157,7 @@ export async function POST(req: Request) {
               recipientId: body.recipientId,
               text: renderedMessage,
               buttons,
+              media,
               messagingType: "MESSAGE_TAG",
               tag: "ACCOUNT_UPDATE",
             });
