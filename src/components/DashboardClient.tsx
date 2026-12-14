@@ -156,19 +156,56 @@ export function DashboardClient({
     setSyncing(true);
     setBanner(null);
     try {
-      const res = await fetch("/api/pages/sync", { method: "POST" });
-      const data = (await res.json()) as {
+      const pagesRes = await fetch("/api/pages/sync", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ step: "pages" }),
+      });
+      const pagesText = await pagesRes.text();
+      let pagesData: {
         error?: string;
         pagesSynced?: number;
-        webhooksSubscribed?: number;
-        conversationsSynced?: number;
-      };
-      if (!res.ok) {
-        throw new Error(data.error || "Sync failed");
+        pages?: PublicPage[];
+      } = {};
+      try {
+        pagesData = JSON.parse(pagesText);
+      } catch {
+        throw new Error(
+          pagesText.slice(0, 120) || `Sync failed (HTTP ${pagesRes.status})`
+        );
       }
+      if (!pagesRes.ok) {
+        throw new Error(pagesData.error || "Sync failed");
+      }
+
+      const syncedPages = pagesData.pages ?? [];
+      let totalConversations = 0;
+
+      for (let i = 0; i < syncedPages.length; i++) {
+        const p = syncedPages[i];
+        setBanner({
+          type: "success",
+          message: `Syncing ${p.name} (${i + 1}/${syncedPages.length})...`,
+        });
+        const convRes = await fetch("/api/pages/sync", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            step: "page-conversations",
+            pageId: p.id,
+          }),
+        });
+        if (convRes.ok) {
+          const convData = (await convRes.json().catch(() => ({}))) as {
+            conversationsSynced?: number;
+          };
+          totalConversations += convData.conversationsSynced ?? 0;
+        }
+      }
+
       setBanner({
         type: "success",
-        message: `Synced ${data.pagesSynced ?? 0} pages · ${data.conversationsSynced ?? 0} conversations.`,
+        message: `Synced ${syncedPages.length} pages · ${totalConversations} conversations.`,
       });
       await refreshData(selectedPageId);
     } catch (err) {

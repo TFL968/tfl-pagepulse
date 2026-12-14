@@ -238,8 +238,8 @@ export async function fetchPageConversations(
   const conversations: GraphConversation[] = [];
   const params = new URLSearchParams({
     fields:
-      "id,updated_time,unread_count,participants,messages.limit(10){id,message,from,created_time}",
-    limit: "50",
+      "id,updated_time,unread_count,participants,messages.limit(3){id,message,from,created_time}",
+    limit: "100",
     access_token: pageAccessToken,
   });
 
