@@ -11,10 +11,16 @@ export async function GET(req: Request) {
   const { searchParams } = new URL(req.url);
   const pageId = searchParams.get("pageId") || "all";
 
-  const [conversations, pages] = await Promise.all([
+  const [rawConversations, pages] = await Promise.all([
     getConversations(pageId),
     getPublicPages(),
   ]);
+
+  // Strip full message history from list response to stay well below Vercel's 4.5MB payload limit
+  const conversations = rawConversations.map((c) => ({
+    ...c,
+    messages: [],
+  }));
 
   const totalUnread = pages.reduce((sum, p) => sum + p.unreadCount, 0);
 

@@ -1,6 +1,6 @@
 "use client";
 
-import { useMemo, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import {
   CheckCheck,
   MessageSquare,
@@ -44,6 +44,9 @@ export function InboxView({
   const [replyText, setReplyText] = useState("");
   const [sending, setSending] = useState(false);
   const [replyError, setReplyError] = useState<string | null>(null);
+  const [loadedMessages, setLoadedMessages] = useState<
+    Record<string, Conversation["messages"]>
+  >({});
 
   const selectedPage = pages.find((p) => p.id === selectedPageId);
 
@@ -64,6 +67,32 @@ export function InboxView({
     conversations.find((c) => c.id === selectedConversationId) ||
     filteredConversations[0] ||
     null;
+
+  const activeMessages = activeConversation
+    ? loadedMessages[activeConversation.id] ?? activeConversation.messages
+    : [];
+
+  useEffect(() => {
+    if (!activeConversation) return;
+    let cancelled = false;
+    fetch(
+      `/api/inbox/messages?conversationId=${encodeURIComponent(activeConversation.id)}`,
+      { cache: "no-store" }
+    )
+      .then((res) => (res.ok ? res.json() : null))
+      .then((data: { conversation?: Conversation } | null) => {
+        if (!cancelled && data?.conversation?.messages) {
+          setLoadedMessages((prev) => ({
+            ...prev,
+            [activeConversation.id]: data.conversation!.messages,
+          }));
+        }
+      })
+      .catch(() => undefined);
+    return () => {
+      cancelled = true;
+    };
+  }, [activeConversation?.id, activeConversation?.lastMessageAt]);
 
   async function handleReplySubmit(e: React.FormEvent) {
     e.preventDefault();
@@ -212,7 +241,7 @@ export function InboxView({
               </div>
 
               <div className="flex-1 overflow-y-auto p-5 space-y-3">
-                {activeConversation.messages.map((msg) => {
+                {activeMessages.map((msg) => {
                   const outbound = msg.direction === "outbound";
                   return (
                     <div
