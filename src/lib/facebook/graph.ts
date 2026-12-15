@@ -231,22 +231,59 @@ export async function subscribePageToWebhook(
   }
 }
 
+export async function fetchPageConversationsChunk(
+  pageId: string,
+  pageAccessToken: string,
+  cursorUrl?: string | null,
+  maxBatches = 2
+): Promise<{ conversations: GraphConversation[]; nextUrl: string | null }> {
+  const conversations: GraphConversation[] = [];
+  const params = new URLSearchParams({
+    fields:
+      "id,updated_time,unread_count,participants,messages.limit(3){id,message,from,created_time}",
+    limit: "100",
+    access_token: pageAccessToken,
+  });
+
+  let nextUrl: string | null =
+    cursorUrl ||
+    `${GRAPH_BASE}/${encodeURIComponent(pageId)}/conversations?${params.toString()}`;
+
+  let batches = 0;
+  while (nextUrl && batches < maxBatches) {
+    const res: {
+      data?: GraphConversation[];
+      paging?: { next?: string };
+    } = await graphFetch(nextUrl);
+
+    if (res.data?.length) {
+      conversations.push(...res.data);
+    }
+    nextUrl = res.paging?.next ?? null;
+    batches += 1;
+  }
+
+  return { conversations, nextUrl };
+}
+
 export async function fetchPageConversations(
   pageId: string,
   pageAccessToken: string
 ): Promise<GraphConversation[]> {
-  const params = new URLSearchParams({
-    fields:
-      "id,updated_time,unread_count,participants,messages.limit(15){id,message,from,created_time}",
-    limit: "25",
-    access_token: pageAccessToken,
-  });
+  const conversations: GraphConversation[] = [];
+  let nextUrl: string | null = null;
+  do {
+    const chunk = await fetchPageConversationsChunk(
+      pageId,
+      pageAccessToken,
+      nextUrl,
+      5
+    );
+    conversations.push(...chunk.conversations);
+    nextUrl = chunk.nextUrl;
+  } while (nextUrl);
 
-  const data = await graphFetch<{ data?: GraphConversation[] }>(
-    `${GRAPH_BASE}/${encodeURIComponent(pageId)}/conversations?${params.toString()}`
-  );
-
-  return data.data ?? [];
+  return conversations;
 }
 
 export async function fetchUserProfile(
@@ -275,34 +312,113 @@ export async function fetchUserProfile(
   }
 }
 
+export interface MessengerButton {
+  type: "web_url" | "postback";
+  title: string;
+  url?: string;
+  payload?: string;
+}
+
+export interface MediaAttachmentInput {
+  type: "image" | "video";
+  url: string;
+}
+
 export async function sendPageMessage(params: {
   pageAccessToken: string;
   recipientId: string;
   text: string;
+  buttons?: MessengerButton[];
+  media?: MediaAttachmentInput;
   messagingType?: "RESPONSE" | "UPDATE" | "MESSAGE_TAG";
   tag?: string;
 }): Promise<{ recipient_id: string; message_id: string }> {
+  const qs = new URLSearchParams({
+    access_token: params.pageAccessToken,
+  });
+  const endpoint = `${GRAPH_BASE}/me/messages?${qs.toString()}`;
+
+  let lastResult: { recipient_id: string; message_id: string } | null = null;
+
+  // Send image or video attachment first if provided
+  if (params.media?.url?.trim()) {
+    const mediaBody: Record<string, unknown> = {
+      recipient: { id: params.recipientId },
+      messaging_type: params.messagingType ?? "RESPONSE",
+      message: {
+        attachment: {
+          type: params.media.type,
+          payload: {
+            url: params.media.url.trim(),
+            is_reusable: true,
+          },
+        },
+      },
+    };
+    if (params.messagingType === "MESSAGE_TAG" && params.tag) {
+      mediaBody.tag = params.tag;
+    }
+
+    lastResult = await graphFetch<{ recipient_id: string; message_id: string }>(
+      endpoint,
+      {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(mediaBody),
+      }
+    );
+  }
+
+  const validButtons = (params.buttons ?? [])
+    .filter((b) => b.title.trim() && (b.type === "web_url" ? b.url?.trim() : true))
+    .slice(0, 3)
+    .map((b) => {
+      const safeTitle = Array.from(b.title.trim()).slice(0, 20).join("");
+      return b.type === "web_url"
+        ? {
+            type: "web_url",
+            url: b.url!.trim(),
+            title: safeTitle,
+          }
+        : {
+            type: "postback",
+            title: safeTitle,
+            payload: (b.payload || b.title).trim(),
+          };
+    });
+
+  if (!params.text.trim() && validButtons.length === 0 && lastResult) {
+    return lastResult;
+  }
+
+  const messagePayload =
+    validButtons.length > 0
+      ? {
+          attachment: {
+            type: "template",
+            payload: {
+              template_type: "button",
+              text: params.text.slice(0, 640),
+              buttons: validButtons,
+            },
+          },
+        }
+      : { text: params.text };
+
   const body: Record<string, unknown> = {
     recipient: { id: params.recipientId },
     messaging_type: params.messagingType ?? "RESPONSE",
-    message: { text: params.text },
+    message: messagePayload,
   };
   if (params.messagingType === "MESSAGE_TAG" && params.tag) {
     body.tag = params.tag;
   }
 
-  const qs = new URLSearchParams({
-    access_token: params.pageAccessToken,
+  return graphFetch<{ recipient_id: string; message_id: string }>(endpoint, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(body),
   });
-
-  return graphFetch<{ recipient_id: string; message_id: string }>(
-    `${GRAPH_BASE}/me/messages?${qs.toString()}`,
-    {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify(body),
-    }
-  );
 }
 
 export function verifyWebhookSignature(

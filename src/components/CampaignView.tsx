@@ -6,9 +6,12 @@ import {
   CheckCircle2,
   Clock,
   Play,
+  Plus,
   Square,
+  Trash2,
   Users,
 } from "lucide-react";
+import { Avatar } from "@/components/Avatar";
 import type {
   CampaignLogEntry,
   CampaignRun,
@@ -21,6 +24,25 @@ interface CampaignViewProps {
   allConversations: Conversation[];
   history: CampaignRun[];
   onCampaignComplete: () => void;
+  onRunningChange?: (running: boolean) => void;
+}
+
+function sleep(ms: number, signal: AbortSignal): Promise<void> {
+  return new Promise((resolve, reject) => {
+    if (signal.aborted) {
+      reject(new DOMException("Aborted", "AbortError"));
+      return;
+    }
+    const timer = setTimeout(resolve, ms);
+    signal.addEventListener(
+      "abort",
+      () => {
+        clearTimeout(timer);
+        reject(new DOMException("Aborted", "AbortError"));
+      },
+      { once: true }
+    );
+  });
 }
 
 export function CampaignView({
@@ -28,12 +50,20 @@ export function CampaignView({
   allConversations,
   history,
   onCampaignComplete,
+  onRunningChange,
 }: CampaignViewProps) {
   const [selectedPageId, setSelectedPageId] = useState<string>("all");
   const [selectedKeys, setSelectedKeys] = useState<string[]>([]);
   const [messageTemplate, setMessageTemplate] = useState(
     "Hi {first_name}, thanks for messaging us! Let us know if you have any questions."
   );
+  const [buttons, setButtons] = useState<Array<{ title: string; url: string }>>(
+    []
+  );
+  const [mediaType, setMediaType] = useState<"none" | "image" | "video">(
+    "none"
+  );
+  const [mediaUrl, setMediaUrl] = useState("");
   const [delaySeconds, setDelaySeconds] = useState<number>(2);
 
   const [running, setRunning] = useState(false);
@@ -48,10 +78,18 @@ export function CampaignView({
 
   const abortRef = useRef<AbortController | null>(null);
 
+  const syncedPageIds = useMemo(
+    () => new Set(pages.map((p) => p.id)),
+    [pages]
+  );
+
   const pageRecipients = useMemo(() => {
-    if (selectedPageId === "all") return allConversations;
-    return allConversations.filter((c) => c.pageId === selectedPageId);
-  }, [allConversations, selectedPageId]);
+    const syncedOnly = allConversations.filter((c) =>
+      syncedPageIds.has(c.pageId)
+    );
+    if (selectedPageId === "all") return syncedOnly;
+    return syncedOnly.filter((c) => c.pageId === selectedPageId);
+  }, [allConversations, selectedPageId, syncedPageIds]);
 
   function makeKey(conv: Conversation): string {
     return `${conv.pageId}::${conv.participantId}`;
@@ -75,12 +113,23 @@ export function CampaignView({
     e.preventDefault();
     if (selectedKeys.length === 0 || !messageTemplate.trim()) return;
 
+    const validButtons = buttons.filter(
+      (b) => b.title.trim() && b.url.trim()
+    );
     const targets = selectedKeys.map((key) => {
       const [pageId, recipientId] = key.split("::");
-      return { pageId, recipientId };
+      const conv = allConversations.find(
+        (c) => c.pageId === pageId && c.participantId === recipientId
+      );
+      return {
+        pageId,
+        recipientId,
+        recipientName: conv?.participantName || `User ${recipientId.slice(-6)}`,
+      };
     });
 
     setRunning(true);
+    onRunningChange?.(true);
     setError(null);
     setWaitingNote(null);
     setLiveLogs([]);
@@ -93,71 +142,109 @@ export function CampaignView({
     const controller = new AbortController();
     abortRef.current = controller;
 
+    let campaignId: string | null = null;
+
     try {
-      const res = await fetch("/api/campaigns/send", {
+      const startRes = await fetch("/api/campaigns/run", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         signal: controller.signal,
         body: JSON.stringify({
+          action: "start",
           pageId: selectedPageId,
-          targets,
-          messageTemplate: messageTemplate.trim(),
+          totalRecipients: targets.length,
           delaySeconds,
+          messageTemplate: messageTemplate.trim(),
         }),
       });
 
-      if (!res.ok || !res.body) {
-        const errPayload = (await res.json().catch(() => ({}))) as {
-          error?: string;
-        };
-        throw new Error(errPayload.error || "Failed to start campaign");
+      const startData = (await startRes.json().catch(() => ({}))) as {
+        campaignId?: string;
+        error?: string;
+      };
+      if (!startRes.ok || !startData.campaignId) {
+        throw new Error(startData.error || "Failed to start campaign");
       }
+      campaignId = startData.campaignId;
 
-      const reader = res.body.getReader();
-      const decoder = new TextDecoder();
-      let buffer = "";
+      for (let i = 0; i < targets.length; i++) {
+        if (controller.signal.aborted) break;
 
-      while (true) {
-        const { done, value } = await reader.read();
-        if (done) break;
-        buffer += decoder.decode(value, { stream: true });
+        const target = targets[i];
+        if (i > 0 && delaySeconds > 0) {
+          setWaitingNote(
+            `Waiting ${delaySeconds}s before sending to ${target.recipientName}...`
+          );
+          await sleep(delaySeconds * 1000, controller.signal);
+          setWaitingNote(null);
+        }
 
-        const lines = buffer.split("\n");
-        buffer = lines.pop() ?? "";
+        try {
+          const sendRes = await fetch("/api/campaigns/run", {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            signal: controller.signal,
+            body: JSON.stringify({
+              action: "send",
+              campaignId,
+              pageId: target.pageId,
+              recipientId: target.recipientId,
+              messageTemplate: messageTemplate.trim(),
+              buttons: validButtons,
+              media:
+                mediaType !== "none" && mediaUrl.trim()
+                  ? { type: mediaType, url: mediaUrl.trim() }
+                  : undefined,
+            }),
+          });
 
-        for (const line of lines) {
-          if (!line.trim()) continue;
-          const evt = JSON.parse(line) as {
-            type: string;
-            total?: number;
-            delaySeconds?: number;
-            recipientName?: string;
+          const sendData = (await sendRes.json().catch(() => ({}))) as {
             entry?: CampaignLogEntry;
-            sentCount?: number;
-            failedCount?: number;
+            error?: string;
           };
-
-          if (evt.type === "started") {
-            setProgress({
-              total: evt.total ?? targets.length,
-              sent: 0,
-              failed: 0,
-            });
-          } else if (evt.type === "waiting") {
-            setWaitingNote(
-              `Waiting ${evt.delaySeconds}s before sending to ${evt.recipientName}...`
-            );
-          } else if (evt.type === "log" && evt.entry) {
-            setWaitingNote(null);
-            setLiveLogs((prev) => [evt.entry!, ...prev]);
+          if (sendData.entry) {
+            setLiveLogs((prev) => [sendData.entry!, ...prev]);
             setProgress((prev) => ({
               ...prev,
-              sent: evt.sentCount ?? prev.sent,
-              failed: evt.failedCount ?? prev.failed,
+              sent: prev.sent + (sendData.entry!.status === "sent" ? 1 : 0),
+              failed:
+                prev.failed + (sendData.entry!.status === "failed" ? 1 : 0),
             }));
-          } else if (evt.type === "completed") {
-            setWaitingNote(null);
+          } else {
+            const fallbackEntry: CampaignLogEntry = {
+              id: `log_${Date.now()}_${i}`,
+              campaignId,
+              pageId: target.pageId,
+              pageName: target.pageId,
+              recipientId: target.recipientId,
+              recipientName: target.recipientName,
+              message: messageTemplate.trim(),
+              status: "failed",
+              error: sendData.error || `HTTP ${sendRes.status}`,
+              timestamp: new Date().toISOString(),
+            };
+            setLiveLogs((prev) => [fallbackEntry, ...prev]);
+            setProgress((prev) => ({ ...prev, failed: prev.failed + 1 }));
           }
+        } catch (sendErr) {
+          if ((sendErr as Error).name === "AbortError") {
+            throw sendErr;
+          }
+          const fallbackEntry: CampaignLogEntry = {
+            id: `log_${Date.now()}_${i}`,
+            campaignId,
+            pageId: target.pageId,
+            pageName: target.pageId,
+            recipientId: target.recipientId,
+            recipientName: target.recipientName,
+            message: messageTemplate.trim(),
+            status: "failed",
+            error:
+              sendErr instanceof Error ? sendErr.message : "Network error",
+            timestamp: new Date().toISOString(),
+          };
+          setLiveLogs((prev) => [fallbackEntry, ...prev]);
+          setProgress((prev) => ({ ...prev, failed: prev.failed + 1 }));
         }
       }
 
@@ -167,9 +254,18 @@ export function CampaignView({
         setError(err instanceof Error ? err.message : "Campaign failed");
       }
     } finally {
+      if (campaignId) {
+        await fetch("/api/campaigns/run", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ action: "complete", campaignId }),
+        }).catch(() => undefined);
+      }
       setRunning(false);
+      onRunningChange?.(false);
       setWaitingNote(null);
       abortRef.current = null;
+      onCampaignComplete();
     }
   }
 
@@ -275,6 +371,11 @@ export function CampaignView({
                           onChange={() => toggleRecipient(key)}
                           className="rounded border-slate-300 text-blue-600"
                         />
+                        <Avatar
+                          name={r.participantName}
+                          src={r.participantAvatar}
+                          size="sm"
+                        />
                         <span className="font-medium text-slate-800 dark:text-slate-200 truncate">
                           {r.participantName}
                         </span>
@@ -304,6 +405,164 @@ export function CampaignView({
               placeholder="Write your message..."
               className="w-full px-3 py-2 text-xs rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-900 text-slate-900 dark:text-slate-100 focus:outline-none focus:ring-2 focus:ring-blue-500"
             />
+          </div>
+
+          {/* Optional Media (Image or Video URL) */}
+          <div className="space-y-2">
+            <div className="flex items-center justify-between">
+              <label className="text-xs font-semibold text-slate-700 dark:text-slate-300">
+                Media Attachment (Optional: Picture or Video)
+              </label>
+              <div className="flex items-center gap-1">
+                {(["none", "image", "video"] as const).map((t) => (
+                  <button
+                    key={t}
+                    type="button"
+                    disabled={running}
+                    onClick={() => setMediaType(t)}
+                    className={`px-2.5 py-1 rounded-md text-[11px] font-medium capitalize transition-colors ${
+                      mediaType === t
+                        ? "bg-slate-900 text-white dark:bg-slate-100 dark:text-slate-900"
+                        : "bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-300"
+                    }`}
+                  >
+                    {t === "none" ? "None" : t}
+                  </button>
+                ))}
+              </div>
+            </div>
+
+            {mediaType !== "none" && (
+              <input
+                type="url"
+                value={mediaUrl}
+                disabled={running}
+                onChange={(e) => setMediaUrl(e.target.value)}
+                placeholder={
+                  mediaType === "image"
+                    ? "Direct image URL (https://.../photo.jpg)"
+                    : "Direct MP4 video URL (https://.../video.mp4)"
+                }
+                className="w-full px-3 py-2 text-xs rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-900 text-slate-900 dark:text-slate-100 focus:outline-none focus:ring-2 focus:ring-blue-500"
+              />
+            )}
+          </div>
+
+          {/* Optional CTA Buttons */}
+          <div className="space-y-2">
+            <div className="flex items-center justify-between">
+              <label className="text-xs font-semibold text-slate-700 dark:text-slate-300">
+                CTA Buttons (Optional, max 3)
+              </label>
+              {buttons.length < 3 && (
+                <button
+                  type="button"
+                  disabled={running}
+                  onClick={() =>
+                    setButtons((prev) => [...prev, { title: "", url: "" }])
+                  }
+                  className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg text-[11px] font-medium bg-slate-100 hover:bg-slate-200 dark:bg-slate-800 dark:hover:bg-slate-700 text-slate-700 dark:text-slate-200 transition-colors disabled:opacity-50"
+                >
+                  <Plus className="h-3 w-3" />
+                  Add Button
+                </button>
+              )}
+            </div>
+
+            {buttons.map((btn, idx) => (
+              <div
+                key={idx}
+                className="grid grid-cols-1 sm:grid-cols-12 gap-2 items-center"
+              >
+                <input
+                  type="text"
+                  maxLength={20}
+                  value={btn.title}
+                  disabled={running}
+                  onChange={(e) =>
+                    setButtons((prev) =>
+                      prev.map((item, i) =>
+                        i === idx ? { ...item, title: e.target.value } : item
+                      )
+                    )
+                  }
+                  placeholder="Button text (e.g. ☎️ Missed video call)"
+                  className="sm:col-span-5 px-2.5 py-1.5 text-xs rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-900"
+                />
+                <input
+                  type="url"
+                  value={btn.url}
+                  disabled={running}
+                  onChange={(e) =>
+                    setButtons((prev) =>
+                      prev.map((item, i) =>
+                        i === idx ? { ...item, url: e.target.value } : item
+                      )
+                    )
+                  }
+                  placeholder="https://..."
+                  className="sm:col-span-6 px-2.5 py-1.5 text-xs rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-900"
+                />
+                <button
+                  type="button"
+                  disabled={running}
+                  onClick={() =>
+                    setButtons((prev) => prev.filter((_, i) => i !== idx))
+                  }
+                  className="sm:col-span-1 p-1.5 rounded-lg text-slate-400 hover:text-rose-600 hover:bg-rose-50 dark:hover:bg-rose-950/40 flex items-center justify-center"
+                  title="Remove button"
+                >
+                  <Trash2 className="h-3.5 w-3.5" />
+                </button>
+              </div>
+            ))}
+
+            {/* Live Messenger Preview */}
+            {(messageTemplate.trim() ||
+              buttons.length > 0 ||
+              (mediaType !== "none" && mediaUrl.trim())) && (
+              <div className="pt-1">
+                <p className="text-[11px] font-medium text-slate-400 mb-1.5">
+                  Messenger Preview
+                </p>
+                <div className="space-y-1.5">
+                  {mediaType === "image" && mediaUrl.trim() && (
+                    // eslint-disable-next-line @next/next/no-img-element
+                    <img
+                      src={mediaUrl.trim()}
+                      alt="Media preview"
+                      className="max-w-xs rounded-2xl object-cover border border-slate-200 dark:border-slate-700"
+                    />
+                  )}
+                  {mediaType === "video" && mediaUrl.trim() && (
+                    <video
+                      src={mediaUrl.trim()}
+                      controls
+                      className="max-w-xs rounded-2xl border border-slate-200 dark:border-slate-700"
+                    />
+                  )}
+                  <div className="inline-block max-w-xs rounded-2xl bg-[#F0F2F5] dark:bg-slate-800 px-3.5 py-3 text-xs text-slate-900 dark:text-slate-100 space-y-2.5 shadow-xs">
+                    <p className="whitespace-pre-wrap break-words leading-relaxed">
+                      {messageTemplate || "Your message..."}
+                    </p>
+                    {buttons.some((b) => b.title.trim()) && (
+                      <div className="space-y-1.5">
+                        {buttons
+                          .filter((b) => b.title.trim())
+                          .map((b, i) => (
+                            <div
+                              key={i}
+                              className="w-full text-center px-3 py-2 rounded-xl bg-white dark:bg-slate-900 text-slate-900 dark:text-slate-100 font-medium text-xs shadow-2xs"
+                            >
+                              {b.title}
+                            </div>
+                          ))}
+                      </div>
+                    )}
+                  </div>
+                </div>
+              </div>
+            )}
           </div>
 
           {/* Delay */}

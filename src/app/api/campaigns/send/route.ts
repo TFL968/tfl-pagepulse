@@ -1,5 +1,6 @@
 import { NextResponse } from "next/server";
-import { sendPageMessage } from "@/lib/facebook/graph";
+import { getSession } from "@/lib/auth/session";
+import { sendPageMessage, type MessengerButton } from "@/lib/facebook/graph";
 import {
   appendCampaignLog,
   completeCampaignRun,
@@ -41,13 +42,27 @@ interface CampaignTargetInput {
 }
 
 export async function POST(req: Request) {
+  const session = await getSession();
+  if (!session) {
+    return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
+  }
   const body = (await req.json()) as {
     pageId?: string;
     recipientIds?: string[];
     targets?: CampaignTargetInput[];
     messageTemplate?: string;
+    buttons?: Array<{ title?: string; url?: string }>;
     delaySeconds?: number;
   };
+
+  const buttons: MessengerButton[] = (body.buttons ?? [])
+    .filter((b) => b.title?.trim() && b.url?.trim())
+    .slice(0, 3)
+    .map((b) => ({
+      type: "web_url" as const,
+      title: b.title!.trim().slice(0, 20),
+      url: b.url!.trim(),
+    }));
 
   if (!body.messageTemplate?.trim()) {
     return NextResponse.json(
@@ -190,6 +205,7 @@ export async function POST(req: Request) {
                 pageAccessToken: page.accessToken,
                 recipientId: target.recipientId,
                 text: renderedMessage,
+                buttons,
                 messagingType: "RESPONSE",
               });
               messageId = res.message_id;
@@ -205,6 +221,7 @@ export async function POST(req: Request) {
                   pageAccessToken: page.accessToken,
                   recipientId: target.recipientId,
                   text: renderedMessage,
+                  buttons,
                   messagingType: "MESSAGE_TAG",
                   tag: "ACCOUNT_UPDATE",
                 });
