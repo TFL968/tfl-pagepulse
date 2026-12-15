@@ -34,33 +34,6 @@ function getRedisConfig(): { url: string; token: string } | null {
   return null;
 }
 
-function normalizeStore(raw: unknown): StoreData {
-  let parsed: unknown = raw;
-  if (typeof parsed === "string") {
-    try {
-      parsed = JSON.parse(parsed);
-    } catch {
-      parsed = null;
-    }
-  }
-  if (typeof parsed === "string") {
-    try {
-      parsed = JSON.parse(parsed);
-    } catch {
-      parsed = null;
-    }
-  }
-  const obj = (parsed && typeof parsed === "object" ? parsed : {}) as Partial<StoreData>;
-  return {
-    pages: obj.pages && typeof obj.pages === "object" ? obj.pages : {},
-    conversations:
-      obj.conversations && typeof obj.conversations === "object"
-        ? obj.conversations
-        : {},
-    campaigns: Array.isArray(obj.campaigns) ? obj.campaigns : [],
-  };
-}
-
 async function readFromRedis(url: string, token: string): Promise<StoreData> {
   const res = await fetch(`${url}/get/${encodeURIComponent(STORE_KEY)}`, {
     headers: { Authorization: `Bearer ${token}` },
@@ -69,9 +42,9 @@ async function readFromRedis(url: string, token: string): Promise<StoreData> {
   if (!res.ok) {
     throw new Error(`Redis GET failed: ${res.status}`);
   }
-  const data = (await res.json()) as { result?: unknown };
+  const data = (await res.json()) as { result?: string | null };
   if (!data.result) return structuredClone(DEFAULT_STORE);
-  return normalizeStore(data.result);
+  return JSON.parse(data.result) as StoreData;
 }
 
 async function writeToRedis(
@@ -79,13 +52,13 @@ async function writeToRedis(
   token: string,
   store: StoreData
 ): Promise<void> {
-  const res = await fetch(url, {
+  const res = await fetch(`${url}/set/${encodeURIComponent(STORE_KEY)}`, {
     method: "POST",
     headers: {
       Authorization: `Bearer ${token}`,
       "Content-Type": "application/json",
     },
-    body: JSON.stringify(["SET", STORE_KEY, JSON.stringify(store)]),
+    body: JSON.stringify(JSON.stringify(store)),
     cache: "no-store",
   });
   if (!res.ok) {
@@ -277,49 +250,40 @@ export async function recordMessage(params: {
   });
 }
 
-export async function upsertSyncedConversationsBatch(
-  conversations: Conversation[]
-): Promise<void> {
-  if (conversations.length === 0) return;
-  await updateStore((store) => {
-    for (const conversation of conversations) {
-      const existing = store.conversations[conversation.id];
-      if (!existing) {
-        store.conversations[conversation.id] = conversation;
-        continue;
-      }
-
-      const mergedMap = new Map<string, InboxMessage>();
-      for (const m of existing.messages) mergedMap.set(m.id, m);
-      for (const m of conversation.messages) {
-        if (!mergedMap.has(m.id)) mergedMap.set(m.id, m);
-      }
-      const mergedMessages = Array.from(mergedMap.values()).sort(
-        (a, b) =>
-          new Date(a.timestamp).getTime() - new Date(b.timestamp).getTime()
-      );
-      const latest = mergedMessages[mergedMessages.length - 1];
-
-      store.conversations[conversation.id] = {
-        ...existing,
-        participantName:
-          conversation.participantName || existing.participantName,
-        participantAvatar:
-          conversation.participantAvatar || existing.participantAvatar,
-        unreadCount: Math.max(existing.unreadCount, conversation.unreadCount),
-        messages: mergedMessages,
-        lastMessage: latest ? latest.text : existing.lastMessage,
-        lastMessageAt: latest ? latest.timestamp : existing.lastMessageAt,
-        lastDirection: latest ? latest.direction : existing.lastDirection,
-      };
-    }
-  });
-}
-
 export async function upsertSyncedConversation(
   conversation: Conversation
 ): Promise<void> {
-  await upsertSyncedConversationsBatch([conversation]);
+  await updateStore((store) => {
+    const existing = store.conversations[conversation.id];
+    if (!existing) {
+      store.conversations[conversation.id] = conversation;
+      return;
+    }
+
+    const mergedMap = new Map<string, InboxMessage>();
+    for (const m of existing.messages) mergedMap.set(m.id, m);
+    for (const m of conversation.messages) {
+      if (!mergedMap.has(m.id)) mergedMap.set(m.id, m);
+    }
+    const mergedMessages = Array.from(mergedMap.values()).sort(
+      (a, b) =>
+        new Date(a.timestamp).getTime() - new Date(b.timestamp).getTime()
+    );
+    const latest = mergedMessages[mergedMessages.length - 1];
+
+    store.conversations[conversation.id] = {
+      ...existing,
+      participantName:
+        conversation.participantName || existing.participantName,
+      participantAvatar:
+        conversation.participantAvatar || existing.participantAvatar,
+      unreadCount: Math.max(existing.unreadCount, conversation.unreadCount),
+      messages: mergedMessages,
+      lastMessage: latest ? latest.text : existing.lastMessage,
+      lastMessageAt: latest ? latest.timestamp : existing.lastMessageAt,
+      lastDirection: latest ? latest.direction : existing.lastDirection,
+    };
+  });
 }
 
 export async function markConversationRead(

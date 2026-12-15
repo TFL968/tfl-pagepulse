@@ -7,7 +7,6 @@ import {
   Search,
   Send,
 } from "lucide-react";
-import { Avatar } from "@/components/Avatar";
 import type { Conversation, PublicPage } from "@/types/facebook";
 
 interface InboxViewProps {
@@ -149,10 +148,9 @@ export function InboxView({
                         : "hover:bg-white dark:hover:bg-slate-900"
                     }`}
                   >
-                    <Avatar
-                      name={conv.participantName}
-                      src={conv.participantAvatar}
-                    />
+                    <div className="h-9 w-9 rounded-full bg-slate-200 dark:bg-slate-800 text-slate-700 dark:text-slate-200 flex items-center justify-center text-xs font-semibold shrink-0">
+                      {conv.participantName.slice(0, 2).toUpperCase()}
+                    </div>
                     <div className="flex-1 min-w-0">
                       <div className="flex items-center justify-between gap-2">
                         <p className="text-xs font-semibold text-slate-900 dark:text-slate-100 truncate">
@@ -189,19 +187,13 @@ export function InboxView({
           {activeConversation ? (
             <>
               <div className="px-5 py-3 border-b border-slate-200 dark:border-slate-800 flex items-center justify-between">
-                <div className="flex items-center gap-3 min-w-0">
-                  <Avatar
-                    name={activeConversation.participantName}
-                    src={activeConversation.participantAvatar}
-                  />
-                  <div className="min-w-0">
-                    <h3 className="text-sm font-semibold text-slate-900 dark:text-slate-100 truncate">
-                      {activeConversation.participantName}
-                    </h3>
-                    <p className="text-[11px] text-slate-500 truncate">
-                      {activeConversation.pageName}
-                    </p>
-                  </div>
+                <div>
+                  <h3 className="text-sm font-semibold text-slate-900 dark:text-slate-100">
+                    {activeConversation.participantName}
+                  </h3>
+                  <p className="text-[11px] text-slate-500">
+                    {activeConversation.pageName}
+                  </p>
                 </div>
                 {activeConversation.unreadCount === 0 && (
                   <span className="inline-flex items-center gap-1 text-[11px] text-emerald-600 dark:text-emerald-400">

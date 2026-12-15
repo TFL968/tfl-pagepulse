@@ -44,8 +44,6 @@ export function DashboardClient({
   const [syncing, setSyncing] = useState(false);
   const [loadingDemo, setLoadingDemo] = useState(false);
   const [webhookModalOpen, setWebhookModalOpen] = useState(false);
-  const [darkMode, setDarkMode] = useState(false);
-  const [campaignRunning, setCampaignRunning] = useState(false);
 
   const [banner, setBanner] = useState<{
     type: "error" | "success";
@@ -62,54 +60,16 @@ export function DashboardClient({
         : null
   );
 
-  useEffect(() => {
-    const timer = setTimeout(() => {
-      try {
-        const savedTheme = localStorage.getItem("tfl_pagepulse_theme");
-        const isDark = savedTheme === "dark";
-        setDarkMode(isDark);
-        document.documentElement.classList.toggle("dark", isDark);
-      } catch {
-        // ignore storage errors
-      }
-    }, 0);
-    return () => clearTimeout(timer);
-  }, []);
-
-  function handleToggleDarkMode() {
-    setDarkMode((prev) => {
-      const next = !prev;
-      document.documentElement.classList.toggle("dark", next);
-      try {
-        localStorage.setItem("tfl_pagepulse_theme", next ? "dark" : "light");
-      } catch {
-        // ignore storage errors
-      }
-      return next;
-    });
-  }
-
   const refreshData = useCallback(async (pageFilter: string) => {
-    const sessionRes = await fetch("/api/auth/session", { cache: "no-store" });
-    if (!sessionRes.ok) return;
-
-    const sessionData = (await sessionRes.json()) as SessionInfo;
-    setSession(sessionData);
-
-    if (!sessionData.authenticated) {
-      setAllConversations([]);
-      setConversations([]);
-      setPages([]);
-      setTotalUnread(0);
-      setCampaigns([]);
-      return;
-    }
-
-    const [allInboxRes, campaignsRes] = await Promise.all([
+    const [sessionRes, allInboxRes, campaignsRes] = await Promise.all([
+      fetch("/api/auth/session", { cache: "no-store" }),
       fetch("/api/inbox?pageId=all", { cache: "no-store" }),
       fetch("/api/campaigns", { cache: "no-store" }),
     ]);
 
+    if (sessionRes.ok) {
+      setSession((await sessionRes.json()) as SessionInfo);
+    }
     if (allInboxRes.ok) {
       const data = (await allInboxRes.json()) as {
         conversations: Conversation[];
@@ -141,71 +101,31 @@ export function DashboardClient({
       void run();
     }, 0);
     const interval = setInterval(() => {
-      if (!campaignRunning && activeTab === "inbox") {
-        void run();
-      }
+      void run();
     }, 5000);
     return () => {
       active = false;
       clearTimeout(initialTimer);
       clearInterval(interval);
     };
-  }, [refreshData, selectedPageId, campaignRunning, activeTab]);
+  }, [refreshData, selectedPageId]);
 
   async function handleSyncPages() {
     setSyncing(true);
     setBanner(null);
     try {
-      const pagesRes = await fetch("/api/pages/sync", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ step: "pages" }),
-      });
-      const pagesText = await pagesRes.text();
-      let pagesData: {
+      const res = await fetch("/api/pages/sync", { method: "POST" });
+      const data = (await res.json()) as {
         error?: string;
         pagesSynced?: number;
-        pages?: PublicPage[];
-      } = {};
-      try {
-        pagesData = JSON.parse(pagesText);
-      } catch {
-        throw new Error(
-          pagesText.slice(0, 120) || `Sync failed (HTTP ${pagesRes.status})`
-        );
+        webhooksSubscribed?: number;
+      };
+      if (!res.ok) {
+        throw new Error(data.error || "Sync failed");
       }
-      if (!pagesRes.ok) {
-        throw new Error(pagesData.error || "Sync failed");
-      }
-
-      const syncedPages = pagesData.pages ?? [];
-      let totalConversations = 0;
-
-      for (let i = 0; i < syncedPages.length; i++) {
-        const p = syncedPages[i];
-        setBanner({
-          type: "success",
-          message: `Syncing ${p.name} (${i + 1}/${syncedPages.length})...`,
-        });
-        const convRes = await fetch("/api/pages/sync", {
-          method: "POST",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({
-            step: "page-conversations",
-            pageId: p.id,
-          }),
-        });
-        if (convRes.ok) {
-          const convData = (await convRes.json().catch(() => ({}))) as {
-            conversationsSynced?: number;
-          };
-          totalConversations += convData.conversationsSynced ?? 0;
-        }
-      }
-
       setBanner({
         type: "success",
-        message: `Synced ${syncedPages.length} pages · ${totalConversations} conversations.`,
+        message: `Synced ${data.pagesSynced ?? 0} pages.`,
       });
       await refreshData(selectedPageId);
     } catch (err) {
@@ -283,7 +203,6 @@ export function DashboardClient({
         syncing={syncing}
         loadingDemo={loadingDemo}
         socialLinks={FIXED_SOCIAL_LINKS}
-        darkMode={darkMode}
         onSelectPage={(id) => {
           setSelectedPageId(id);
           setSelectedConversationId(null);
@@ -293,7 +212,6 @@ export function DashboardClient({
         onDisconnect={handleDisconnect}
         onLoadDemo={handleLoadDemo}
         onOpenWebhookInfo={() => setWebhookModalOpen(true)}
-        onToggleDarkMode={handleToggleDarkMode}
       />
 
       <main className="flex-1 flex flex-col min-h-0">
@@ -321,31 +239,7 @@ export function DashboardClient({
           </div>
         )}
 
-        {!session?.authenticated ? (
-          <div className="flex-1 flex flex-col items-center justify-center p-8 text-center space-y-4">
-            {/* eslint-disable-next-line @next/next/no-img-element */}
-            <img
-              src="/tfl-pagepulse-logo.jpg"
-              alt="TFL PagePulse"
-              className="h-16 w-16 rounded-2xl object-cover shadow-md border border-slate-200 dark:border-slate-800"
-            />
-            <div className="space-y-1">
-              <h2 className="text-lg font-bold text-slate-900 dark:text-slate-100">
-                TFL PagePulse
-              </h2>
-              <p className="text-xs text-slate-500 dark:text-slate-400">
-                Connect your Facebook account to access your Pages, Inbox, and
-                Campaigns.
-              </p>
-            </div>
-            <a
-              href="/api/auth/facebook"
-              className="inline-flex items-center justify-center gap-2 px-5 py-2.5 rounded-xl text-xs font-semibold bg-[#1877F2] hover:bg-[#166FE5] text-white shadow-sm transition-colors"
-            >
-              Connect Facebook Pages
-            </a>
-          </div>
-        ) : activeTab === "inbox" ? (
+        {activeTab === "inbox" ? (
           <InboxView
             pages={pages}
             conversations={conversations}
@@ -361,7 +255,6 @@ export function DashboardClient({
             allConversations={allConversations}
             history={campaigns}
             onCampaignComplete={() => refreshData(selectedPageId)}
-            onRunningChange={setCampaignRunning}
           />
         )}
       </main>

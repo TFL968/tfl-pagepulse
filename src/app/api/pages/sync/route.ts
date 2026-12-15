@@ -1,13 +1,9 @@
 import { NextResponse } from "next/server";
 import { getSession } from "@/lib/auth/session";
-import {
-  syncPagesOnly,
-  syncSinglePageConversations,
-  syncUserPagesAndConversations,
-} from "@/lib/facebook/sync";
+import { syncUserPagesAndConversations } from "@/lib/facebook/sync";
 import { getPublicPages } from "@/lib/store";
 
-export async function POST(req: Request) {
+export async function POST() {
   const session = await getSession();
   if (!session) {
     return NextResponse.json(
@@ -28,28 +24,7 @@ export async function POST(req: Request) {
     });
   }
 
-  const body = (await req.json().catch(() => ({}))) as {
-    step?: "pages" | "page-conversations" | "all";
-    pageId?: string;
-  };
-
   try {
-    if (body.step === "pages") {
-      const result = await syncPagesOnly(session.accessToken);
-      const pages = await getPublicPages();
-      return NextResponse.json({
-        pagesSynced: result.pages.length,
-        webhooksSubscribed: result.webhooksSubscribed,
-        errors: result.errors,
-        pages,
-      });
-    }
-
-    if (body.step === "page-conversations" && body.pageId) {
-      const result = await syncSinglePageConversations(body.pageId);
-      return NextResponse.json(result);
-    }
-
     const result = await syncUserPagesAndConversations(session.accessToken);
     const pages = await getPublicPages();
     return NextResponse.json({

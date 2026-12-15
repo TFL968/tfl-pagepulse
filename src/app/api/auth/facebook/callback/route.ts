@@ -9,7 +9,7 @@ import {
   fetchFacebookUser,
   getAppBaseUrl,
 } from "@/lib/facebook/graph";
-import { syncPagesOnly } from "@/lib/facebook/sync";
+import { syncUserPagesAndConversations } from "@/lib/facebook/sync";
 
 export async function GET(req: Request) {
   const baseUrl = getAppBaseUrl(req);
@@ -50,8 +50,8 @@ export async function GET(req: Request) {
       expiresAt: Date.now() + expiresInSeconds * 1000,
     });
 
-    // Fetch /me/accounts, store tokens, and subscribe pages quickly so OAuth never times out
-    await syncPagesOnly(longToken.access_token);
+    // Automatically fetch /me/accounts, store tokens, and subscribe pages to webhook
+    await syncUserPagesAndConversations(longToken.access_token);
 
     return NextResponse.redirect(`${baseUrl}/?connected=1`);
   } catch (err) {
