@@ -10,14 +10,15 @@ export async function GET(req: Request) {
 
   const { searchParams } = new URL(req.url);
   const pageId = searchParams.get("pageId") || "all";
+  const limit = Math.min(1000, Math.max(50, Number(searchParams.get("limit") || 400)));
 
   const [rawConversations, pages] = await Promise.all([
     getConversations(pageId),
     getPublicPages(),
   ]);
 
-  // Strip full message history from list response to stay well below Vercel's 4.5MB payload limit
-  const conversations = rawConversations.map((c) => ({
+  // Keep inbox response well below Vercel's 4.5MB limit
+  const conversations = rawConversations.slice(0, limit).map((c) => ({
     ...c,
     messages: [],
   }));
@@ -26,6 +27,7 @@ export async function GET(req: Request) {
 
   return NextResponse.json({
     conversations,
+    totalConversations: rawConversations.length,
     pages,
     totalUnread,
   });

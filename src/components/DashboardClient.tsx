@@ -2,7 +2,7 @@
 
 import { useCallback, useEffect, useState } from "react";
 import { AlertTriangle, X } from "lucide-react";
-import { CampaignView } from "@/components/CampaignView";
+import { CampaignView, type CampaignRecipient } from "@/components/CampaignView";
 import { InboxView } from "@/components/InboxView";
 import {
   Sidebar,
@@ -32,7 +32,9 @@ export function DashboardClient({
   const [pages, setPages] = useState<PublicPage[]>([]);
   const [totalUnread, setTotalUnread] = useState(0);
   const [conversations, setConversations] = useState<Conversation[]>([]);
-  const [allConversations, setAllConversations] = useState<Conversation[]>([]);
+  const [campaignRecipients, setCampaignRecipients] = useState<
+    CampaignRecipient[]
+  >([]);
   const [campaigns, setCampaigns] = useState<CampaignRun[]>([]);
 
   const [selectedPageId, setSelectedPageId] = useState<string>("all");
@@ -97,7 +99,7 @@ export function DashboardClient({
     setSession(sessionData);
 
     if (!sessionData.authenticated) {
-      setAllConversations([]);
+      setCampaignRecipients([]);
       setConversations([]);
       setPages([]);
       setTotalUnread(0);
@@ -105,26 +107,48 @@ export function DashboardClient({
       return;
     }
 
-    const [allInboxRes, campaignsRes] = await Promise.all([
-      fetch("/api/inbox?pageId=all", { cache: "no-store" }),
+    const [pagesRes, inboxRes, recipientsRes, campaignsRes] = await Promise.all([
+      fetch("/api/pages", { cache: "no-store" }),
+      fetch(`/api/inbox?pageId=${encodeURIComponent(pageFilter)}&limit=400`, {
+        cache: "no-store",
+      }),
+      fetch("/api/campaigns/recipients?pageId=all", { cache: "no-store" }),
       fetch("/api/campaigns", { cache: "no-store" }),
     ]);
 
-    if (allInboxRes.ok) {
-      const data = (await allInboxRes.json()) as {
+    if (pagesRes.ok) {
+      const pData = (await pagesRes.json()) as {
+        pages: PublicPage[];
+        totalUnread: number;
+      };
+      setPages(pData.pages);
+      setTotalUnread(pData.totalUnread);
+    }
+
+    if (inboxRes.ok) {
+      const data = (await inboxRes.json()) as {
         conversations: Conversation[];
         pages: PublicPage[];
         totalUnread: number;
       };
-      setAllConversations(data.conversations);
-      setConversations(
-        pageFilter === "all"
-          ? data.conversations
-          : data.conversations.filter((c) => c.pageId === pageFilter)
-      );
+      setConversations(data.conversations);
       setPages(data.pages);
       setTotalUnread(data.totalUnread);
+    } else {
+      const errText = await inboxRes.text().catch(() => "");
+      setBanner({
+        type: "error",
+        message: `Inbox load error (${inboxRes.status}): ${errText.slice(0, 140)}`,
+      });
     }
+
+    if (recipientsRes.ok) {
+      const rData = (await recipientsRes.json()) as {
+        recipients: CampaignRecipient[];
+      };
+      setCampaignRecipients(rData.recipients);
+    }
+
     if (campaignsRes.ok) {
       const data = (await campaignsRes.json()) as { campaigns: CampaignRun[] };
       setCampaigns(data.campaigns);
@@ -358,7 +382,7 @@ export function DashboardClient({
         ) : (
           <CampaignView
             pages={pages}
-            allConversations={allConversations}
+            allConversations={campaignRecipients}
             history={campaigns}
             onCampaignComplete={() => refreshData(selectedPageId)}
             onRunningChange={setCampaignRunning}

@@ -245,11 +245,14 @@ export async function getStoredPages(): Promise<StoredPage[]> {
 }
 
 export async function getPublicPages(): Promise<PublicPage[]> {
-  const [pagesMap, convsMap] = await Promise.all([
-    readPagesMap(),
-    readConversationsMap(),
-  ]);
-  const conversations = Object.values(convsMap);
+  const pagesMap = await readPagesMap();
+  let conversations: Conversation[] = [];
+  try {
+    const convsMap = await readConversationsMap();
+    conversations = Object.values(convsMap);
+  } catch {
+    conversations = [];
+  }
 
   return Object.values(pagesMap).map((page) => {
     const pageConvs = conversations.filter((c) => c.pageId === page.id);

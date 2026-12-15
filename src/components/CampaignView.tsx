@@ -19,9 +19,18 @@ import type {
   PublicPage,
 } from "@/types/facebook";
 
+export interface CampaignRecipient {
+  id: string;
+  pageId: string;
+  pageName: string;
+  participantId: string;
+  participantName: string;
+  participantAvatar?: string;
+}
+
 interface CampaignViewProps {
   pages: PublicPage[];
-  allConversations: Conversation[];
+  allConversations: CampaignRecipient[];
   history: CampaignRun[];
   onCampaignComplete: () => void;
   onRunningChange?: (running: boolean) => void;
@@ -91,7 +100,7 @@ export function CampaignView({
     return syncedOnly.filter((c) => c.pageId === selectedPageId);
   }, [allConversations, selectedPageId, syncedPageIds]);
 
-  function makeKey(conv: Conversation): string {
+  function makeKey(conv: CampaignRecipient): string {
     return `${conv.pageId}::${conv.participantId}`;
   }
 
