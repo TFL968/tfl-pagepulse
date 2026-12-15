@@ -10,7 +10,6 @@ import {
   completeCampaignRun,
   getConversations,
   getStoredPage,
-  recordMessage,
   saveCampaignRun,
 } from "@/lib/store";
 import type { CampaignLogEntry, CampaignRun } from "@/types/facebook";
@@ -180,25 +179,6 @@ export async function POST(req: Request) {
         messageId,
         timestamp: new Date().toISOString(),
       };
-
-      await recordMessage({
-        pageId: page.id,
-        pageName,
-        participantId: body.recipientId,
-        participantName: recipientName,
-        incrementUnread: false,
-        message: {
-          id: messageId,
-          pageId: page.id,
-          senderId: page.id,
-          senderName: pageName,
-          recipientId: body.recipientId,
-          text: renderedMessage,
-          direction: "outbound",
-          timestamp: entry.timestamp,
-          source: "campaign",
-        },
-      });
     } catch (err) {
       entry = {
         id: `log_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,

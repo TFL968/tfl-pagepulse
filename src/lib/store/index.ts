@@ -11,6 +11,8 @@ import type {
 } from "@/types/facebook";
 
 const STORE_KEY = "fb_unified_inbox:store:v1";
+const PAGES_KEY = "fb_unified_inbox:pages:v1";
+const CAMPAIGNS_KEY = "fb_unified_inbox:campaigns:v1";
 
 const DEFAULT_STORE: StoreData = {
   pages: {},
@@ -18,9 +20,7 @@ const DEFAULT_STORE: StoreData = {
   campaigns: [],
 };
 
-// In-memory cache for fast local/warm-lambda reads
 let memoryStore: StoreData | null = null;
-// Simple write queue to serialize file/KV updates within a single runtime
 let writeQueue: Promise<unknown> = Promise.resolve();
 
 function getRedisConfig(): { url: string; token: string } | null {
@@ -34,35 +34,26 @@ function getRedisConfig(): { url: string; token: string } | null {
   return null;
 }
 
-function normalizeStore(raw: unknown): StoreData {
+function unwrapJson<T>(raw: unknown): T | null {
   let parsed: unknown = raw;
-  if (typeof parsed === "string") {
-    try {
-      parsed = JSON.parse(parsed);
-    } catch {
-      parsed = null;
+  for (let i = 0; i < 2; i++) {
+    if (typeof parsed === "string") {
+      try {
+        parsed = JSON.parse(parsed);
+      } catch {
+        return null;
+      }
     }
   }
-  if (typeof parsed === "string") {
-    try {
-      parsed = JSON.parse(parsed);
-    } catch {
-      parsed = null;
-    }
-  }
-  const obj = (parsed && typeof parsed === "object" ? parsed : {}) as Partial<StoreData>;
-  return {
-    pages: obj.pages && typeof obj.pages === "object" ? obj.pages : {},
-    conversations:
-      obj.conversations && typeof obj.conversations === "object"
-        ? obj.conversations
-        : {},
-    campaigns: Array.isArray(obj.campaigns) ? obj.campaigns : [],
-  };
+  return (parsed && typeof parsed === "object" ? parsed : null) as T | null;
 }
 
-async function readFromRedis(url: string, token: string): Promise<StoreData> {
-  const res = await fetch(`${url}/get/${encodeURIComponent(STORE_KEY)}`, {
+async function redisGet<T>(
+  url: string,
+  token: string,
+  key: string
+): Promise<T | null> {
+  const res = await fetch(`${url}/get/${encodeURIComponent(key)}`, {
     headers: { Authorization: `Bearer ${token}` },
     cache: "no-store",
   });
@@ -70,14 +61,15 @@ async function readFromRedis(url: string, token: string): Promise<StoreData> {
     throw new Error(`Redis GET failed: ${res.status}`);
   }
   const data = (await res.json()) as { result?: unknown };
-  if (!data.result) return structuredClone(DEFAULT_STORE);
-  return normalizeStore(data.result);
+  if (!data.result) return null;
+  return unwrapJson<T>(data.result);
 }
 
-async function writeToRedis(
+async function redisSet(
   url: string,
   token: string,
-  store: StoreData
+  key: string,
+  value: unknown
 ): Promise<void> {
   const res = await fetch(url, {
     method: "POST",
@@ -85,7 +77,7 @@ async function writeToRedis(
       Authorization: `Bearer ${token}`,
       "Content-Type": "application/json",
     },
-    body: JSON.stringify(["SET", STORE_KEY, JSON.stringify(store)]),
+    body: JSON.stringify(["SET", key, JSON.stringify(value)]),
     cache: "no-store",
   });
   if (!res.ok) {
@@ -121,37 +113,106 @@ async function writeToFile(store: StoreData): Promise<void> {
   await fs.writeFile(filePath, JSON.stringify(store, null, 2), "utf8");
 }
 
-export async function readStore(): Promise<StoreData> {
+async function readPagesMap(): Promise<Record<string, StoredPage>> {
   const redis = getRedisConfig();
   if (redis) {
-    const store = await readFromRedis(redis.url, redis.token);
-    memoryStore = store;
-    return store;
+    const dedicated = await redisGet<Record<string, StoredPage>>(
+      redis.url,
+      redis.token,
+      PAGES_KEY
+    );
+    if (dedicated && Object.keys(dedicated).length > 0) {
+      return dedicated;
+    }
+    // Fallback migration from legacy combined key if present
+    const legacy = await redisGet<Partial<StoreData>>(
+      redis.url,
+      redis.token,
+      STORE_KEY
+    );
+    if (legacy?.pages && Object.keys(legacy.pages).length > 0) {
+      await redisSet(redis.url, redis.token, PAGES_KEY, legacy.pages);
+      return legacy.pages;
+    }
+    return {};
   }
-  if (memoryStore) {
-    return memoryStore;
-  }
-  const store = await readFromFile();
+  const store = memoryStore ?? (await readFromFile());
   memoryStore = store;
-  return store;
+  return store.pages;
 }
 
-async function updateStore<T>(
-  mutator: (store: StoreData) => T | Promise<T>
-): Promise<T> {
-  const run = writeQueue.then(async () => {
-    const store = await readStore();
-    const result = await mutator(store);
-    memoryStore = store;
-    const redis = getRedisConfig();
-    if (redis) {
-      await writeToRedis(redis.url, redis.token, store);
-    } else {
-      await writeToFile(store);
-    }
-    return result;
-  });
+async function writePagesMap(pages: Record<string, StoredPage>): Promise<void> {
+  const redis = getRedisConfig();
+  if (redis) {
+    await redisSet(redis.url, redis.token, PAGES_KEY, pages);
+    return;
+  }
+  const store = memoryStore ?? (await readFromFile());
+  store.pages = pages;
+  memoryStore = store;
+  await writeToFile(store);
+}
 
+async function readConversationsMap(): Promise<Record<string, Conversation>> {
+  const redis = getRedisConfig();
+  if (redis) {
+    const data = await redisGet<Partial<StoreData>>(
+      redis.url,
+      redis.token,
+      STORE_KEY
+    );
+    return data?.conversations && typeof data.conversations === "object"
+      ? data.conversations
+      : {};
+  }
+  const store = memoryStore ?? (await readFromFile());
+  memoryStore = store;
+  return store.conversations;
+}
+
+async function writeConversationsMap(
+  conversations: Record<string, Conversation>
+): Promise<void> {
+  const redis = getRedisConfig();
+  if (redis) {
+    await redisSet(redis.url, redis.token, STORE_KEY, { conversations });
+    return;
+  }
+  const store = memoryStore ?? (await readFromFile());
+  store.conversations = conversations;
+  memoryStore = store;
+  await writeToFile(store);
+}
+
+async function readCampaignsList(): Promise<CampaignRun[]> {
+  const redis = getRedisConfig();
+  if (redis) {
+    const list = await redisGet<CampaignRun[]>(
+      redis.url,
+      redis.token,
+      CAMPAIGNS_KEY
+    );
+    return Array.isArray(list) ? list : [];
+  }
+  const store = memoryStore ?? (await readFromFile());
+  memoryStore = store;
+  return store.campaigns;
+}
+
+async function writeCampaignsList(campaigns: CampaignRun[]): Promise<void> {
+  const redis = getRedisConfig();
+  if (redis) {
+    await redisSet(redis.url, redis.token, CAMPAIGNS_KEY, campaigns);
+    return;
+  }
+  const store = memoryStore ?? (await readFromFile());
+  store.campaigns = campaigns;
+  memoryStore = store;
+  await writeToFile(store);
+}
+
+function enqueue<T>(fn: () => Promise<T>): Promise<T> {
+  const run = writeQueue.then(fn);
   writeQueue = run.catch(() => undefined);
   return run;
 }
@@ -163,29 +224,34 @@ export function getStorageMode(): "upstash-redis" | "local-json" | "tmp-json" {
 }
 
 export async function upsertPages(pages: StoredPage[]): Promise<StoredPage[]> {
-  return updateStore((store) => {
+  return enqueue(async () => {
+    const map = await readPagesMap();
     for (const page of pages) {
-      store.pages[page.id] = page;
+      map[page.id] = page;
     }
-    return Object.values(store.pages);
+    await writePagesMap(map);
+    return Object.values(map);
   });
 }
 
 export async function getStoredPage(pageId: string): Promise<StoredPage | null> {
-  const store = await readStore();
-  return store.pages[pageId] ?? null;
+  const map = await readPagesMap();
+  return map[pageId] ?? null;
 }
 
 export async function getStoredPages(): Promise<StoredPage[]> {
-  const store = await readStore();
-  return Object.values(store.pages);
+  const map = await readPagesMap();
+  return Object.values(map);
 }
 
 export async function getPublicPages(): Promise<PublicPage[]> {
-  const store = await readStore();
-  const conversations = Object.values(store.conversations);
+  const [pagesMap, convsMap] = await Promise.all([
+    readPagesMap(),
+    readConversationsMap(),
+  ]);
+  const conversations = Object.values(convsMap);
 
-  return Object.values(store.pages).map((page) => {
+  return Object.values(pagesMap).map((page) => {
     const pageConvs = conversations.filter((c) => c.pageId === page.id);
     const unreadCount = pageConvs.reduce((sum, c) => sum + c.unreadCount, 0);
     return {
@@ -212,9 +278,10 @@ export async function recordMessage(params: {
   message: Omit<InboxMessage, "conversationId">;
   incrementUnread: boolean;
 }): Promise<Conversation> {
-  return updateStore((store) => {
+  return enqueue(async () => {
+    const convsMap = await readConversationsMap();
     const conversationId = `${params.pageId}_${params.participantId}`;
-    const existing = store.conversations[conversationId];
+    const existing = convsMap[conversationId];
 
     const fullMessage: InboxMessage = {
       ...params.message,
@@ -254,6 +321,7 @@ export async function recordMessage(params: {
       if (params.incrementUnread && !alreadyExists) {
         existing.unreadCount += 1;
       }
+      await writeConversationsMap(convsMap);
       return existing;
     }
 
@@ -272,7 +340,8 @@ export async function recordMessage(params: {
       messages: [fullMessage],
     };
 
-    store.conversations[conversationId] = created;
+    convsMap[conversationId] = created;
+    await writeConversationsMap(convsMap);
     return created;
   });
 }
@@ -281,11 +350,12 @@ export async function upsertSyncedConversationsBatch(
   conversations: Conversation[]
 ): Promise<void> {
   if (conversations.length === 0) return;
-  await updateStore((store) => {
+  await enqueue(async () => {
+    const convsMap = await readConversationsMap();
     for (const conversation of conversations) {
-      const existing = store.conversations[conversation.id];
+      const existing = convsMap[conversation.id];
       if (!existing) {
-        store.conversations[conversation.id] = conversation;
+        convsMap[conversation.id] = conversation;
         continue;
       }
 
@@ -300,7 +370,7 @@ export async function upsertSyncedConversationsBatch(
       );
       const latest = mergedMessages[mergedMessages.length - 1];
 
-      store.conversations[conversation.id] = {
+      convsMap[conversation.id] = {
         ...existing,
         participantName:
           conversation.participantName || existing.participantName,
@@ -313,6 +383,7 @@ export async function upsertSyncedConversationsBatch(
         lastDirection: latest ? latest.direction : existing.lastDirection,
       };
     }
+    await writeConversationsMap(convsMap);
   });
 }
 
@@ -325,10 +396,12 @@ export async function upsertSyncedConversation(
 export async function markConversationRead(
   conversationId: string
 ): Promise<Conversation | null> {
-  return updateStore((store) => {
-    const conv = store.conversations[conversationId];
+  return enqueue(async () => {
+    const convsMap = await readConversationsMap();
+    const conv = convsMap[conversationId];
     if (!conv) return null;
     conv.unreadCount = 0;
+    await writeConversationsMap(convsMap);
     return conv;
   });
 }
@@ -336,8 +409,8 @@ export async function markConversationRead(
 export async function getConversations(
   pageId?: string
 ): Promise<Conversation[]> {
-  const store = await readStore();
-  const list = Object.values(store.conversations);
+  const convsMap = await readConversationsMap();
+  const list = Object.values(convsMap);
   const filtered =
     pageId && pageId !== "all"
       ? list.filter((c) => c.pageId === pageId)
@@ -350,17 +423,18 @@ export async function getConversations(
 }
 
 export async function saveCampaignRun(run: CampaignRun): Promise<void> {
-  await updateStore((store) => {
-    const idx = store.campaigns.findIndex((c) => c.id === run.id);
+  await enqueue(async () => {
+    const campaigns = await readCampaignsList();
+    const idx = campaigns.findIndex((c) => c.id === run.id);
     if (idx >= 0) {
-      store.campaigns[idx] = run;
+      campaigns[idx] = run;
     } else {
-      store.campaigns.unshift(run);
+      campaigns.unshift(run);
     }
-    // Keep last 50 campaigns
-    if (store.campaigns.length > 50) {
-      store.campaigns = store.campaigns.slice(0, 50);
+    if (campaigns.length > 25) {
+      campaigns.length = 25;
     }
+    await writeCampaignsList(campaigns);
   });
 }
 
@@ -368,33 +442,39 @@ export async function appendCampaignLog(
   campaignId: string,
   entry: CampaignLogEntry
 ): Promise<void> {
-  await updateStore((store) => {
-    const run = store.campaigns.find((c) => c.id === campaignId);
+  await enqueue(async () => {
+    const campaigns = await readCampaignsList();
+    const run = campaigns.find((c) => c.id === campaignId);
     if (!run) return;
     run.logs.unshift(entry);
+    if (run.logs.length > 200) {
+      run.logs.length = 200;
+    }
     if (entry.status === "sent") run.sentCount += 1;
     else run.failedCount += 1;
+    await writeCampaignsList(campaigns);
   });
 }
 
 export async function completeCampaignRun(campaignId: string): Promise<void> {
-  await updateStore((store) => {
-    const run = store.campaigns.find((c) => c.id === campaignId);
+  await enqueue(async () => {
+    const campaigns = await readCampaignsList();
+    const run = campaigns.find((c) => c.id === campaignId);
     if (run) {
       run.completedAt = new Date().toISOString();
+      await writeCampaignsList(campaigns);
     }
   });
 }
 
 export async function getCampaignRuns(): Promise<CampaignRun[]> {
-  const store = await readStore();
-  return store.campaigns;
+  return readCampaignsList();
 }
 
 export async function clearStore(): Promise<void> {
-  await updateStore((store) => {
-    store.pages = {};
-    store.conversations = {};
-    store.campaigns = [];
+  await enqueue(async () => {
+    await writePagesMap({});
+    await writeConversationsMap({});
+    await writeCampaignsList([]);
   });
 }

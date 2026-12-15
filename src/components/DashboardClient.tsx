@@ -132,25 +132,13 @@ export function DashboardClient({
   }, []);
 
   useEffect(() => {
-    let active = true;
-    const run = async () => {
-      if (!active) return;
-      await refreshData(selectedPageId);
-    };
     const initialTimer = setTimeout(() => {
-      void run();
+      void refreshData(selectedPageId);
     }, 0);
-    const interval = setInterval(() => {
-      if (!campaignRunning && activeTab === "inbox") {
-        void run();
-      }
-    }, 5000);
     return () => {
-      active = false;
       clearTimeout(initialTimer);
-      clearInterval(interval);
     };
-  }, [refreshData, selectedPageId, campaignRunning, activeTab]);
+  }, [refreshData, selectedPageId]);
 
   async function handleSyncPages() {
     setSyncing(true);
