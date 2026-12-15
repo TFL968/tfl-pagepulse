@@ -191,6 +191,9 @@ export function DashboardClient({
       }
 
       const syncedPages = pagesData.pages ?? [];
+      if (syncedPages.length > 0) {
+        setPages(syncedPages);
+      }
       let totalConversations = 0;
 
       for (let i = 0; i < syncedPages.length; i++) {

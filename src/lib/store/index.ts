@@ -199,14 +199,23 @@ async function readPageConversationsFromRedis(
   chunkCount: number
 ): Promise<Record<string, Conversation>> {
   if (chunkCount <= 0) return {};
-  const keys = Array.from({ length: chunkCount }, (_, i) =>
-    chunkKey(pageId, i)
-  );
-  const chunks = await redisMGet<Record<string, Conversation>>(url, token, keys);
   const merged: Record<string, Conversation> = {};
-  for (const ch of chunks) {
-    if (ch && typeof ch === "object") {
-      Object.assign(merged, ch);
+  const batchSize = 5;
+  for (let start = 0; start < chunkCount; start += batchSize) {
+    const end = Math.min(chunkCount, start + batchSize);
+    const batch = await Promise.all(
+      Array.from({ length: end - start }, (_, offset) =>
+        redisGet<Record<string, Conversation>>(
+          url,
+          token,
+          chunkKey(pageId, start + offset)
+        )
+      )
+    );
+    for (const ch of batch) {
+      if (ch && typeof ch === "object") {
+        Object.assign(merged, ch);
+      }
     }
   }
   return merged;
