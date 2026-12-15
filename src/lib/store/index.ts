@@ -13,6 +13,13 @@ import type {
 const STORE_KEY = "fb_unified_inbox:store:v1";
 const PAGES_KEY = "fb_unified_inbox:pages:v1";
 const CAMPAIGNS_KEY = "fb_unified_inbox:campaigns:v1";
+const CONV_INDEX_KEY = "fb_unified_inbox:conv_index:v2";
+const CONV_CHUNK_PREFIX = "fb_unified_inbox:convs_v2:";
+const CHUNK_SIZE = 400;
+
+interface ConvIndex {
+  pages: Record<string, number>; // pageId -> number of chunks
+}
 
 const DEFAULT_STORE: StoreData = {
   pages: {},
@@ -85,6 +92,30 @@ async function redisSet(
   }
 }
 
+async function redisMGet<T>(
+  url: string,
+  token: string,
+  keys: string[]
+): Promise<Array<T | null>> {
+  if (keys.length === 0) return [];
+  const res = await fetch(url, {
+    method: "POST",
+    headers: {
+      Authorization: `Bearer ${token}`,
+      "Content-Type": "application/json",
+    },
+    body: JSON.stringify(["MGET", ...keys]),
+    cache: "no-store",
+  });
+  if (!res.ok) {
+    throw new Error(`Redis MGET failed: ${res.status}`);
+  }
+  const data = (await res.json()) as { result?: unknown[] };
+  return (data.result ?? []).map((item) =>
+    item ? unwrapJson<T>(item) : null
+  );
+}
+
 function getLocalStorePath(): string {
   if (process.env.VERCEL === "1") {
     return path.join("/tmp", "fb-inbox-store.json");
@@ -124,7 +155,6 @@ async function readPagesMap(): Promise<Record<string, StoredPage>> {
     if (dedicated && Object.keys(dedicated).length > 0) {
       return dedicated;
     }
-    // Fallback migration from legacy combined key if present
     const legacy = await redisGet<Partial<StoreData>>(
       redis.url,
       redis.token,
@@ -153,35 +183,114 @@ async function writePagesMap(pages: Record<string, StoredPage>): Promise<void> {
   await writeToFile(store);
 }
 
-async function readConversationsMap(): Promise<Record<string, Conversation>> {
+function chunkKey(pageId: string, idx: number): string {
+  return `${CONV_CHUNK_PREFIX}${pageId}:${idx}`;
+}
+
+async function readConvIndex(url: string, token: string): Promise<ConvIndex> {
+  const idx = await redisGet<ConvIndex>(url, token, CONV_INDEX_KEY);
+  return idx?.pages && typeof idx.pages === "object" ? idx : { pages: {} };
+}
+
+async function readPageConversationsFromRedis(
+  url: string,
+  token: string,
+  pageId: string,
+  chunkCount: number
+): Promise<Record<string, Conversation>> {
+  if (chunkCount <= 0) return {};
+  const keys = Array.from({ length: chunkCount }, (_, i) =>
+    chunkKey(pageId, i)
+  );
+  const chunks = await redisMGet<Record<string, Conversation>>(url, token, keys);
+  const merged: Record<string, Conversation> = {};
+  for (const ch of chunks) {
+    if (ch && typeof ch === "object") {
+      Object.assign(merged, ch);
+    }
+  }
+  return merged;
+}
+
+async function writePageConversationsToRedis(
+  url: string,
+  token: string,
+  pageId: string,
+  pageMap: Record<string, Conversation>
+): Promise<void> {
+  const entries = Object.entries(pageMap);
+  const totalChunks = Math.max(1, Math.ceil(entries.length / CHUNK_SIZE));
+
+  for (let i = 0; i < totalChunks; i++) {
+    const slice = entries.slice(i * CHUNK_SIZE, (i + 1) * CHUNK_SIZE);
+    const chunkObj = Object.fromEntries(slice);
+    await redisSet(url, token, chunkKey(pageId, i), chunkObj);
+  }
+
+  const index = await readConvIndex(url, token);
+  index.pages[pageId] = entries.length === 0 ? 0 : totalChunks;
+  await redisSet(url, token, CONV_INDEX_KEY, index);
+}
+
+async function readConversationsMap(
+  pageId?: string
+): Promise<Record<string, Conversation>> {
   const redis = getRedisConfig();
   if (redis) {
-    const data = await redisGet<Partial<StoreData>>(
+    const index = await readConvIndex(redis.url, redis.token);
+    const pageIds =
+      pageId && pageId !== "all"
+        ? [pageId]
+        : Object.keys(index.pages);
+
+    if (pageIds.length > 0) {
+      const results = await Promise.all(
+        pageIds.map((pid) =>
+          readPageConversationsFromRedis(
+            redis.url,
+            redis.token,
+            pid,
+            index.pages[pid] ?? 0
+          )
+        )
+      );
+      const merged: Record<string, Conversation> = {};
+      for (const r of results) {
+        Object.assign(merged, r);
+      }
+      return merged;
+    }
+
+    // Fallback to legacy single key if v2 index is empty
+    const legacy = await redisGet<Partial<StoreData>>(
       redis.url,
       redis.token,
       STORE_KEY
     );
-    return data?.conversations && typeof data.conversations === "object"
-      ? data.conversations
-      : {};
+    const legacyMap =
+      legacy?.conversations && typeof legacy.conversations === "object"
+        ? legacy.conversations
+        : {};
+    if (pageId && pageId !== "all") {
+      const filtered: Record<string, Conversation> = {};
+      for (const [k, v] of Object.entries(legacyMap)) {
+        if (v.pageId === pageId) filtered[k] = v;
+      }
+      return filtered;
+    }
+    return legacyMap;
   }
-  const store = memoryStore ?? (await readFromFile());
-  memoryStore = store;
-  return store.conversations;
-}
 
-async function writeConversationsMap(
-  conversations: Record<string, Conversation>
-): Promise<void> {
-  const redis = getRedisConfig();
-  if (redis) {
-    await redisSet(redis.url, redis.token, STORE_KEY, { conversations });
-    return;
-  }
   const store = memoryStore ?? (await readFromFile());
-  store.conversations = conversations;
   memoryStore = store;
-  await writeToFile(store);
+  if (pageId && pageId !== "all") {
+    const filtered: Record<string, Conversation> = {};
+    for (const [k, v] of Object.entries(store.conversations)) {
+      if (v.pageId === pageId) filtered[k] = v;
+    }
+    return filtered;
+  }
+  return store.conversations;
 }
 
 async function readCampaignsList(): Promise<CampaignRun[]> {
@@ -248,7 +357,7 @@ export async function getPublicPages(): Promise<PublicPage[]> {
   const pagesMap = await readPagesMap();
   let conversations: Conversation[] = [];
   try {
-    const convsMap = await readConversationsMap();
+    const convsMap = await readConversationsMap("all");
     conversations = Object.values(convsMap);
   } catch {
     conversations = [];
@@ -272,6 +381,38 @@ export async function getPublicPages(): Promise<PublicPage[]> {
   });
 }
 
+function mergeConversation(
+  existing: Conversation | undefined,
+  incoming: Conversation
+): Conversation {
+  if (!existing) return incoming;
+
+  const mergedMap = new Map<string, InboxMessage>();
+  for (const m of existing.messages) mergedMap.set(m.id, m);
+  for (const m of incoming.messages) {
+    if (!mergedMap.has(m.id)) mergedMap.set(m.id, m);
+  }
+  const mergedMessages = Array.from(mergedMap.values())
+    .sort(
+      (a, b) =>
+        new Date(a.timestamp).getTime() - new Date(b.timestamp).getTime()
+    )
+    .slice(-15);
+  const latest = mergedMessages[mergedMessages.length - 1];
+
+  return {
+    ...existing,
+    participantName: incoming.participantName || existing.participantName,
+    participantAvatar:
+      incoming.participantAvatar || existing.participantAvatar,
+    unreadCount: Math.max(existing.unreadCount, incoming.unreadCount),
+    messages: mergedMessages,
+    lastMessage: latest ? latest.text : existing.lastMessage,
+    lastMessageAt: latest ? latest.timestamp : existing.lastMessageAt,
+    lastDirection: latest ? latest.direction : existing.lastDirection,
+  };
+}
+
 export async function recordMessage(params: {
   pageId: string;
   pageName: string;
@@ -282,7 +423,8 @@ export async function recordMessage(params: {
   incrementUnread: boolean;
 }): Promise<Conversation> {
   return enqueue(async () => {
-    const convsMap = await readConversationsMap();
+    const redis = getRedisConfig();
+    const convsMap = await readConversationsMap(params.pageId);
     const conversationId = `${params.pageId}_${params.participantId}`;
     const existing = convsMap[conversationId];
 
@@ -291,6 +433,7 @@ export async function recordMessage(params: {
       conversationId,
     };
 
+    let updated: Conversation;
     if (existing) {
       const alreadyExists = existing.messages.some(
         (m) => m.id === fullMessage.id
@@ -301,6 +444,9 @@ export async function recordMessage(params: {
           (a, b) =>
             new Date(a.timestamp).getTime() - new Date(b.timestamp).getTime()
         );
+        if (existing.messages.length > 20) {
+          existing.messages = existing.messages.slice(-20);
+        }
       }
       if (params.participantName && existing.participantName.startsWith("User ")) {
         existing.participantName = params.participantName;
@@ -324,28 +470,39 @@ export async function recordMessage(params: {
       if (params.incrementUnread && !alreadyExists) {
         existing.unreadCount += 1;
       }
-      await writeConversationsMap(convsMap);
-      return existing;
+      updated = existing;
+    } else {
+      updated = {
+        id: conversationId,
+        pageId: params.pageId,
+        pageName: params.pageName,
+        participantId: params.participantId,
+        participantName:
+          params.participantName || `User ${params.participantId.slice(-6)}`,
+        participantAvatar: params.participantAvatar,
+        lastMessage: fullMessage.text || "[Attachment]",
+        lastMessageAt: fullMessage.timestamp,
+        lastDirection: fullMessage.direction,
+        unreadCount: params.incrementUnread ? 1 : 0,
+        messages: [fullMessage],
+      };
+      convsMap[conversationId] = updated;
     }
 
-    const created: Conversation = {
-      id: conversationId,
-      pageId: params.pageId,
-      pageName: params.pageName,
-      participantId: params.participantId,
-      participantName:
-        params.participantName || `User ${params.participantId.slice(-6)}`,
-      participantAvatar: params.participantAvatar,
-      lastMessage: fullMessage.text || "[Attachment]",
-      lastMessageAt: fullMessage.timestamp,
-      lastDirection: fullMessage.direction,
-      unreadCount: params.incrementUnread ? 1 : 0,
-      messages: [fullMessage],
-    };
-
-    convsMap[conversationId] = created;
-    await writeConversationsMap(convsMap);
-    return created;
+    if (redis) {
+      await writePageConversationsToRedis(
+        redis.url,
+        redis.token,
+        params.pageId,
+        convsMap
+      );
+    } else {
+      const store = memoryStore ?? (await readFromFile());
+      store.conversations[conversationId] = updated;
+      memoryStore = store;
+      await writeToFile(store);
+    }
+    return updated;
   });
 }
 
@@ -354,39 +511,39 @@ export async function upsertSyncedConversationsBatch(
 ): Promise<void> {
   if (conversations.length === 0) return;
   await enqueue(async () => {
-    const convsMap = await readConversationsMap();
-    for (const conversation of conversations) {
-      const existing = convsMap[conversation.id];
-      if (!existing) {
-        convsMap[conversation.id] = conversation;
-        continue;
+    const redis = getRedisConfig();
+    if (redis) {
+      const byPage = new Map<string, Conversation[]>();
+      for (const c of conversations) {
+        const list = byPage.get(c.pageId) ?? [];
+        list.push(c);
+        byPage.set(c.pageId, list);
       }
 
-      const mergedMap = new Map<string, InboxMessage>();
-      for (const m of existing.messages) mergedMap.set(m.id, m);
-      for (const m of conversation.messages) {
-        if (!mergedMap.has(m.id)) mergedMap.set(m.id, m);
+      for (const [pageId, pageList] of byPage.entries()) {
+        const pageMap = await readConversationsMap(pageId);
+        for (const c of pageList) {
+          pageMap[c.id] = mergeConversation(pageMap[c.id], c);
+        }
+        await writePageConversationsToRedis(
+          redis.url,
+          redis.token,
+          pageId,
+          pageMap
+        );
       }
-      const mergedMessages = Array.from(mergedMap.values()).sort(
-        (a, b) =>
-          new Date(a.timestamp).getTime() - new Date(b.timestamp).getTime()
-      );
-      const latest = mergedMessages[mergedMessages.length - 1];
-
-      convsMap[conversation.id] = {
-        ...existing,
-        participantName:
-          conversation.participantName || existing.participantName,
-        participantAvatar:
-          conversation.participantAvatar || existing.participantAvatar,
-        unreadCount: Math.max(existing.unreadCount, conversation.unreadCount),
-        messages: mergedMessages,
-        lastMessage: latest ? latest.text : existing.lastMessage,
-        lastMessageAt: latest ? latest.timestamp : existing.lastMessageAt,
-        lastDirection: latest ? latest.direction : existing.lastDirection,
-      };
+      return;
     }
-    await writeConversationsMap(convsMap);
+
+    const store = memoryStore ?? (await readFromFile());
+    for (const c of conversations) {
+      store.conversations[c.id] = mergeConversation(
+        store.conversations[c.id],
+        c
+      );
+    }
+    memoryStore = store;
+    await writeToFile(store);
   });
 }
 
@@ -400,11 +557,28 @@ export async function markConversationRead(
   conversationId: string
 ): Promise<Conversation | null> {
   return enqueue(async () => {
-    const convsMap = await readConversationsMap();
-    const conv = convsMap[conversationId];
+    const pageId = conversationId.split("_")[0];
+    const redis = getRedisConfig();
+    if (redis) {
+      const pageMap = await readConversationsMap(pageId);
+      const conv = pageMap[conversationId];
+      if (!conv) return null;
+      conv.unreadCount = 0;
+      await writePageConversationsToRedis(
+        redis.url,
+        redis.token,
+        pageId,
+        pageMap
+      );
+      return conv;
+    }
+
+    const store = memoryStore ?? (await readFromFile());
+    const conv = store.conversations[conversationId];
     if (!conv) return null;
     conv.unreadCount = 0;
-    await writeConversationsMap(convsMap);
+    memoryStore = store;
+    await writeToFile(store);
     return conv;
   });
 }
@@ -412,7 +586,7 @@ export async function markConversationRead(
 export async function getConversations(
   pageId?: string
 ): Promise<Conversation[]> {
-  const convsMap = await readConversationsMap();
+  const convsMap = await readConversationsMap(pageId);
   const list = Object.values(convsMap);
   const filtered =
     pageId && pageId !== "all"
@@ -476,8 +650,15 @@ export async function getCampaignRuns(): Promise<CampaignRun[]> {
 
 export async function clearStore(): Promise<void> {
   await enqueue(async () => {
-    await writePagesMap({});
-    await writeConversationsMap({});
-    await writeCampaignsList([]);
+    const redis = getRedisConfig();
+    if (redis) {
+      await writePagesMap({});
+      await writeCampaignsList([]);
+      await redisSet(redis.url, redis.token, CONV_INDEX_KEY, { pages: {} });
+      return;
+    }
+    const store = structuredClone(DEFAULT_STORE);
+    memoryStore = store;
+    await writeToFile(store);
   });
 }
