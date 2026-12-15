@@ -1,6 +1,7 @@
 import { NextResponse } from "next/server";
 import { getSession } from "@/lib/auth/session";
 import {
+  fetchUserPages,
   sendPageMessage,
   type MediaAttachmentInput,
   type MessengerButton,
@@ -8,9 +9,9 @@ import {
 import {
   appendCampaignLog,
   completeCampaignRun,
-  getConversations,
   getStoredPage,
   saveCampaignRun,
+  upsertPages,
 } from "@/lib/store";
 import type { CampaignLogEntry, CampaignRun } from "@/types/facebook";
 
@@ -31,7 +32,9 @@ export async function POST(req: Request) {
     action?: "start" | "send" | "complete";
     campaignId?: string;
     pageId?: string;
+    pageName?: string;
     recipientId?: string;
+    recipientName?: string;
     totalRecipients?: number;
     delaySeconds?: number;
     messageTemplate?: string;
@@ -95,14 +98,33 @@ export async function POST(req: Request) {
       );
     }
 
-    const page = await getStoredPage(body.pageId);
-    const allConversations = await getConversations(body.pageId);
-    const conv = allConversations.find(
-      (c) => c.participantId === body.recipientId
-    );
+    let page = await getStoredPage(body.pageId);
+    if (!page && !session.isDemo && session.accessToken) {
+      try {
+        const rawPages = await fetchUserPages(session.accessToken);
+        const now = new Date().toISOString();
+        await upsertPages(
+          rawPages.map((raw) => ({
+            id: raw.id,
+            name: raw.name,
+            category: raw.category,
+            pictureUrl: raw.picture?.data?.url,
+            accessToken: raw.access_token,
+            webhookSubscribed: true,
+            tasks: raw.tasks,
+            syncedAt: now,
+          }))
+        );
+        page = await getStoredPage(body.pageId);
+      } catch {
+        // ignore fallback error; handled below if still null
+      }
+    }
+
     const recipientName =
-      conv?.participantName || `User ${body.recipientId.slice(-6)}`;
-    const pageName = page?.name || conv?.pageName || `Page ${body.pageId}`;
+      body.recipientName?.trim() || `User ${body.recipientId.slice(-6)}`;
+    const pageName =
+      page?.name || body.pageName?.trim() || `Page ${body.pageId}`;
     const renderedMessage = renderTemplate(
       body.messageTemplate.trim(),
       recipientName

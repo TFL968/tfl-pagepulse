@@ -123,6 +123,7 @@ export function CampaignView({
       );
       return {
         pageId,
+        pageName: conv?.pageName || `Page ${pageId}`,
         recipientId,
         recipientName: conv?.participantName || `User ${recipientId.slice(-6)}`,
       };
@@ -188,7 +189,9 @@ export function CampaignView({
               action: "send",
               campaignId,
               pageId: target.pageId,
+              pageName: target.pageName,
               recipientId: target.recipientId,
+              recipientName: target.recipientName,
               messageTemplate: messageTemplate.trim(),
               buttons: validButtons,
               media:
